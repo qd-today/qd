@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Features
 
 1. Feature(request): 🚀 新增 `CURL_IMPERSONATE_TARGET`, ja3 / ja3-lite 系列镜像可显式启用浏览器 TLS 指纹伪装; 目标不可用时降级为不伪装并告警
+2. Feature(OIDC): 🚀 新增 OIDC 登录支持, 可同时配置多个 provider (如 Keycloak), 已有用户可在「我的」页随时绑定/解绑 (#618)
 
 ### Fixed
 
