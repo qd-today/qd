@@ -73,8 +73,11 @@ QD —— 一个<b>HTTP请求定时任务自动执行框架</b> base on HAR Edit
 |---|---|
 | `latest` | 完整功能，含验证码识别 |
 | `lite-latest` | 精简版，不含验证码识别 |
-| `ja3-latest` | 含验证码识别，pycurl 带 TLS 指纹伪装 |
+| `ja3-latest` | 含验证码识别，pycurl 带 `IMPERSONATE`，可伪装 TLS 指纹 |
 | `ja3-lite-latest` | 精简 + TLS 指纹伪装 |
+
+`ja3` 系列镜像只提供指纹伪装能力，需显式设置 `CURL_IMPERSONATE_TARGET`（如 `chrome152`）
+才会启用；不设置时行为与对应非 ja3 镜像一致。目标取值见 curl-impersonate 的 `browsers.json`。
 
 `386` / `arm/v6` / `s390x` 上没有可用的 OCR 依赖轮子：这三个架构上 `latest` 仍可拉取，
 但对应平台的内容等同于 `lite-latest`（不含验证码识别）；`ja3-latest` 在 `386` / `arm/v6`

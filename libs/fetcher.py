@@ -41,6 +41,46 @@ if config.use_pycurl:
         pycurl = None
 else:
     pycurl = None  # pylint: disable=invalid-name
+
+
+def _resolve_impersonate_target(target):
+    """校验 curl-impersonate 指纹目标, 不可用时降级为不伪装, 避免每个请求都失败."""
+    if not target:
+        return ""
+    if not pycurl:
+        logger_fetcher.warning(
+            '已配置 CURL_IMPERSONATE_TARGET="%s", 但 PyCurl 未启用或不可用, TLS 指纹伪装不会生效',
+            target,
+        )
+        return ""
+    if not hasattr(pycurl, "IMPERSONATE"):
+        logger_fetcher.warning(
+            '已配置 CURL_IMPERSONATE_TARGET="%s", 但当前 PyCurl 不含 IMPERSONATE 补丁'
+            " (仅 ja3 / ja3-lite 系列镜像提供), TLS 指纹伪装不会生效",
+            target,
+        )
+        return ""
+    try:
+        curl = pycurl.Curl()
+        try:
+            curl.setopt(pycurl.IMPERSONATE, target)
+        finally:
+            curl.close()
+    except Exception as e:
+        logger_fetcher.error(
+            'CURL_IMPERSONATE_TARGET="%s" 不可用: %s. 目标取值见 curl-impersonate 的 '
+            "browsers.json (如 chrome152 / safari270 / firefox147), 本次降级为不伪装",
+            target,
+            e,
+        )
+        return ""
+    return target
+
+
+curl_impersonate_target = _resolve_impersonate_target(
+    getattr(config, "curl_impersonate_target", "")
+)
+
 local_host = f"http://{config.bind}:{config.port}".replace("0.0.0.0", "localhost")
 
 
@@ -174,6 +214,11 @@ class Fetcher:
                 return 0
 
             if pycurl:
+                if curl_impersonate_target:
+                    # curl-impersonate 的 target 自带浏览器请求头(含 User-Agent), 且补丁在
+                    # 设置该选项时已清掉 pycurl 构造时强设的默认 UA, 无需另行处理;
+                    # 规则里显式写的 User-Agent 通过 HTTPHEADER 传入, 仍然优先
+                    curl.setopt(pycurl.IMPERSONATE, curl_impersonate_target)
                 if not curl_encoding:
                     try:
                         curl.unsetopt(pycurl.ENCODING)

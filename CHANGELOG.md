@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Features
+
+1. Feature(request): 🚀 新增 `CURL_IMPERSONATE_TARGET`, ja3 / ja3-lite 系列镜像可显式启用浏览器 TLS 指纹伪装; 目标不可用时降级为不伪装并告警
+
 ## [20261108] - 2026.11.08 更新
 
 ### Features

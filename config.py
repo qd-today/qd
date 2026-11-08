@@ -245,6 +245,9 @@ allow_retry = bool(
 dns_server = str(
     os.getenv("DNS_SERVER", "")
 )  # 通过 Curl 使用指定 DNS 进行解析(仅支持 Pycurl 环境)
+curl_impersonate_target = str(
+    os.getenv("CURL_IMPERSONATE_TARGET", "")
+)  # TLS 指纹伪装目标, 如 chrome152 (仅 ja3 系列镜像提供的 pycurl 支持); 留空则不伪装
 curl_encoding = bool(
     strtobool(os.getenv("CURL_ENCODING", "True"))
 )  # 是否允许使用 Curl 进行 Encoding 操作,

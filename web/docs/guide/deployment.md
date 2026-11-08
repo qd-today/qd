@@ -14,8 +14,8 @@ Docker Container Deployment is the easiest way to deploy QD.
 >
 > - `latest`: Latest Release version, with OCR (captcha recognition) included
 > - `lite-latest`: Latest Release version without OCR related functions, smallest image
-> - `ja3-latest`: Same as `latest`, but with curl-impersonate integrated to solve the problem that ja3 fingerprint is identified as curl, does not support http3 and Quic connection
-> - `ja3-lite-latest`: Same as `lite-latest`, but with curl-impersonate integrated, smallest image that still passes ja3 fingerprint checks
+> - `ja3-latest`: Same as `latest`, but with curl-impersonate integrated to solve the problem that ja3 fingerprint is identified as curl, takes effect only when `CURL_IMPERSONATE_TARGET` is set, does not support http3 and Quic connection
+> - `ja3-lite-latest`: Same as `lite-latest`, but with curl-impersonate integrated, smallest image that still passes ja3 fingerprint checks, `CURL_IMPERSONATE_TARGET` is also required
 > - `20xxxxxx`: Specify Release version, version number is represented by Release release date. The same four flavours exist with a prefix: `ja3-20xxxxxx`, `lite-20xxxxxx`, `ja3-lite-20xxxxxx`
 > - `dev`: Latest development version, synchronized with the latest source code, no stability guarantee. The same four flavours exist with a prefix: `lite-dev`, `ja3-dev`, `ja3-lite-dev`
 >
@@ -309,6 +309,7 @@ Outbound requests made while running templates and tasks are checked against a s
 |USE_PYCURL|No|True|Whether to enable Pycurl module|
 |ALLOW_RETRY|No|True|When some requests in the Pycurl environment may cause Request errors, <br>automatically modify the conflict settings and resend the request|
 |DNS_SERVER|No|""|Use specified DNS for resolution via Curl (only supports Pycurl environment), <br>such as 8.8.8.8|
+|CURL_IMPERSONATE_TARGET|No|""|TLS fingerprint impersonation target (only supported by ja3 / ja3-lite images), <br>such as chrome152; see browsers.json of curl-impersonate, <br>leave empty to disable|
 |CURL_ENCODING|No|True|Whether to allow to use Curl for Encoding operation|
 |CURL_CONTENT_LENGTH|No|True|Whether to allow Curl to use custom Content-Length request in Headers|
 |NOT_RETRY_CODE|No|[See configuration for details](https://github.com/qd-today/qd/blob/master/config.py)...|[See configuration for details](https://github.com/qd-today/qd/blob/master/config.py)...|

@@ -14,8 +14,8 @@ Docker 容器部署是部署 QD 的最简单方式。
 >
 > - `latest`: 最新 Release 版本, 含 OCR (验证码识别) 功能
 > - `lite-latest`: 去除 OCR 相关功能的最新 Release 版本, 体积最小
-> - `ja3-latest`: 与 `latest` 相同, 但集成 curl-impersonate 解决 ja3 指纹被识别为 curl 的问题, 不支持 http3 和 Quic 连接
-> - `ja3-lite-latest`: 与 `lite-latest` 相同, 但集成 curl-impersonate, 体积最小且能通过 ja3 指纹检测
+> - `ja3-latest`: 与 `latest` 相同, 但集成 curl-impersonate 解决 ja3 指纹被识别为 curl 的问题, 需设置 `CURL_IMPERSONATE_TARGET` 才会生效, 不支持 http3 和 Quic 连接
+> - `ja3-lite-latest`: 与 `lite-latest` 相同, 但集成 curl-impersonate, 体积最小且能通过 ja3 指纹检测, 同样需设置 `CURL_IMPERSONATE_TARGET`
 > - `20xxxxxx`: 指定 Release 版本, 版本号表示为 Release 发布日期。同样有四种口味, 分别是 `ja3-20xxxxxx`、`lite-20xxxxxx`、`ja3-lite-20xxxxxx`
 > - `dev`: 最新开发版, 同步最新源码, 不保证稳定性。同样有四种口味, 分别是 `lite-dev`、`ja3-dev`、`ja3-lite-dev`
 >
@@ -309,6 +309,7 @@ QD_EGRESS_DNS_TIMEOUT|否|3.0|出站判定阶段的域名解析超时, 单位为
 USE_PYCURL|否|True|是否启用Pycurl模组
 ALLOW_RETRY|否|True|在Pycurl环境下部分请求可能导致Request错误时, <br>自动修改冲突设置并重发请求
 DNS_SERVER|否|""|通过Curl使用指定DNS进行解析(仅支持Pycurl环境), <br>如 8.8.8.8
+CURL_IMPERSONATE_TARGET|否|""|TLS 指纹伪装目标(仅 ja3 / ja3-lite 系列镜像支持), <br>如 chrome152, 取值见 curl-impersonate 的 browsers.json; <br>留空则不伪装
 CURL_ENCODING|否|True|是否允许使用Curl进行Encoding操作
 CURL_CONTENT_LENGTH|否|True|是否允许Curl使用Headers中自定义Content-Length请求
 NOT_RETRY_CODE|否|[详见配置](https://github.com/qd-today/qd/blob/master/config.py)...|[详见配置](https://github.com/qd-today/qd/blob/master/config.py)...
