@@ -15,16 +15,17 @@ from tornado import gen
 
 import config
 from db import DB
-from libs import utils
+from libs import egress_http, utils
 from libs.log import Log
 
 logger_funcs = Log('QD.Http.Funcs').getlogger()
 
 
 class Pusher:
-    def __init__(self, db: DB, sql_session=None):
+    def __init__(self, db: DB, sql_session=None, subject="anon"):
         self.db = db
         self.sql_session = sql_session
+        self.subject = subject
 
     async def judge_res(self, res: aiohttp.ClientResponse):
         if res.status == 200:
@@ -126,7 +127,8 @@ class Pusher:
                 link = link + '/'
             content = content.replace('\\r\\n', '\n')
             d = {"title": title, "body": content}
-            async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+            decision = await egress_http.check(link, subject=self.subject, method="POST")
+            async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                 async with session.post(link, json=d, verify_ssl=False, timeout=config.request_timeout) as res:
                     r = await self.judge_res(res)
 
@@ -143,7 +145,8 @@ class Pusher:
                 link = f"https://sctapi.ftqq.com/{skey.replace('.send', '')}.send"
                 content = content.replace('\\r\\n', '\n\n')
                 d = {'text': title, 'desp': content}
-                async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+                decision = await egress_http.check(link, subject=self.subject, method="POST")
+                async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                     async with session.post(link, json=d, verify_ssl=False, timeout=config.request_timeout) as res:
                         r = await self.judge_res(res)
 
@@ -196,11 +199,13 @@ class Pusher:
                 d = {'chat_id': str(chat_id), 'text': '<b>' + title + '</b>' + '\n' + content + '\n'
                      + '------<a href="' + picurl + '">QD提醒</a>------', 'disable_web_page_preview': 'true', 'parse_mode': 'HTML'}
                 if proxy:
-                    async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+                    decision = await egress_http.check(link, subject=self.subject, method="POST", proxy=proxy)
+                    async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                         async with session.post(link, json=d, verify_ssl=False, proxy=proxy, timeout=config.request_timeout) as res:
                             r = await self.judge_res(res)
                 else:
-                    async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+                    decision = await egress_http.check(link, subject=self.subject, method="POST")
+                    async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                         async with session.post(link, json=d, verify_ssl=False, timeout=config.request_timeout) as res:
                             r = await self.judge_res(res)
             except Exception as e:
@@ -222,7 +227,8 @@ class Pusher:
                 content = content.replace('\\r\\n', '\n\n > ')
                 d = {"msgtype": "markdown", "markdown": {
                     "title": title, "text": "![QD](" + picurl + ")\n " + "#### " + title + "\n > " + content}}
-                async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+                decision = await egress_http.check(link, subject=self.subject, method="POST")
+                async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                     async with session.post(link, json=d, verify_ssl=False, timeout=config.request_timeout) as res:
                         r = await self.judge_res(res)
                         _json = await res.json()
@@ -251,7 +257,8 @@ class Pusher:
                         wxpusher_uid
                     ]
                 }
-                async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+                decision = await egress_http.check(link, subject=self.subject, method="POST")
+                async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                     async with session.post(link, json=d, verify_ssl=False, timeout=config.request_timeout) as res:
                         r = await self.judge_res(res)
                         _json = await res.json()
@@ -279,7 +286,8 @@ class Pusher:
                     "contentType": 3,
                 }
                 d["sptList"] = spts
-                async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+                decision = await egress_http.check(link, subject=self.subject, method="POST")
+                async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                     async with session.post(link, json=d, verify_ssl=False, timeout=config.request_timeout) as res:
                         r = await self.judge_res(res)
                         _json = await res.json()
@@ -321,18 +329,21 @@ class Pusher:
                             logger_funcs.debug(e, exc_info=config.traceback_print)
                             if isinstance(post_data_tmp, str):
                                 post_data_tmp = post_data_tmp.encode('utf-8')
-                    async with aiohttp.ClientSession(headers=headerstmp, conn_timeout=config.connect_timeout) as session:
+                    decision = await egress_http.check(curltmp, subject=self.subject, method="POST")
+                    async with egress_http.session(decision, headers=headerstmp, conn_timeout=config.connect_timeout) as session:
                         async with session.post(curltmp, data=post_data_tmp, verify_ssl=False, timeout=config.request_timeout) as res:
                             r = await self.judge_res(res)
                 else:
                     headerstmp['Content-Type'] = "application/json; charset=UTF-8"
                     if post_data_tmp != '':
                         post_data_tmp = json.loads(post_data_tmp)
-                    async with aiohttp.ClientSession(headers=headerstmp, conn_timeout=config.connect_timeout) as session:
+                    decision = await egress_http.check(curltmp, subject=self.subject, method="POST")
+                    async with egress_http.session(decision, headers=headerstmp, conn_timeout=config.connect_timeout) as session:
                         async with session.post(curltmp, json=post_data_tmp, verify_ssl=False, timeout=config.request_timeout) as res:
                             r = await self.judge_res(res)
             elif diypusher['mode'] == 'GET':
-                async with aiohttp.ClientSession(headers=headerstmp, conn_timeout=config.connect_timeout) as session:
+                decision = await egress_http.check(curltmp, subject=self.subject, method="GET")
+                async with egress_http.session(decision, headers=headerstmp, conn_timeout=config.connect_timeout) as session:
                     async with session.get(curltmp, verify_ssl=False, timeout=config.request_timeout) as res:
                         r = await self.judge_res(res)
             else:
@@ -347,21 +358,31 @@ class Pusher:
     # 获取Access_Token
     async def get_access_token(self, qywx: dict):
         access_url = f"{qywx['代理']}cgi-bin/gettoken?corpid={qywx['企业ID']}&corpsecret={qywx['应用密钥']}"
-        async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+        decision = await egress_http.check(access_url, subject=self.subject, method="GET")
+        async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
             async with session.get(access_url, verify_ssl=False, timeout=config.request_timeout) as res:
                 get_access_token_res = await res.json()
         return get_access_token_res
 
     # 上传临时素材,返回素材id
     async def get_short_time_media(self, pic_url, access_token, qywx_proxy):
-        async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
-            if pic_url == config.push_pic:
-                with open(os.path.join(os.path.abspath(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'web', 'static', 'img', 'push_pic.png'), 'rb') as f:
-                    img = f.read()
-            else:
+        # 两个目标可能落在不同的 host，分别判定并各自锁定连接 IP。
+        if pic_url == config.push_pic:
+            with open(os.path.join(os.path.abspath(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'web', 'static', 'img', 'push_pic.png'), 'rb') as f:
+                img = f.read()
+        else:
+            decision = await egress_http.check(
+                pic_url, subject=self.subject, method="GET"
+            )
+            async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                 async with session.get(pic_url, verify_ssl=False, timeout=config.request_timeout) as res:
                     img = await res.read()
-            url = f'{qywx_proxy}cgi-bin/media/upload?access_token={access_token}&type=image'
+
+        url = f'{qywx_proxy}cgi-bin/media/upload?access_token={access_token}&type=image'
+        decision = await egress_http.check(
+            url, subject=self.subject, method="POST"
+        )
+        async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
             async with session.post(url, data={'image': img}, verify_ssl=False, timeout=config.request_timeout) as res:
                 await self.judge_res(res)
                 _json = await res.json()
@@ -422,7 +443,8 @@ class Pusher:
                              "enable_duplicate_check": 0,
                              "duplicate_check_interval": 1800
                              }
-                async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+                decision = await egress_http.check(msg_url, subject=self.subject, method="POST")
+                async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                     async with session.post(msg_url, json=post_data, verify_ssl=False, timeout=config.request_timeout) as res:
                         r = await self.judge_res(res)
                         _json = await res.json()
@@ -457,7 +479,8 @@ class Pusher:
                              "content": f"{title}\n{log}"
                          }
                          }
-            async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
+            decision = await egress_http.check(msg_url, subject=self.subject, method="POST")
+            async with egress_http.session(decision, conn_timeout=config.connect_timeout) as session:
                 async with session.post(msg_url, json=post_data, verify_ssl=False, timeout=config.request_timeout) as res:
                     r = await self.judge_res(res)
                     _json = await res.json()

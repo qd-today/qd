@@ -1,40 +1,43 @@
 # 安全政策
 
-## 获得安全更新支持的版本
+## 支持的版本
 
-使用这部分来告诉人们 项目的哪些版本 目前得到了安全更新的支持。
+安全更新随发布标签释出，以下标签在本政策覆盖范围内：
 
-| 版本 | 是否获得支持 |
-|------- | ------------------ |
-| 202110xx | :white_check_mark: |
-| 20230524 | :x:                |
+| 标签 | 是否获得安全更新 |
+| --- | --- |
+| `latest` | :white_check_mark: |
+| `lite-latest` | :white_check_mark: |
+| `ja3-latest` | :white_check_mark: |
+| `ja3-lite-latest` | :white_check_mark: |
+| 历史日期标签(如 `20250803`) | :x: |
+| `dev` 及个人构建 | :x: |
+
+历史标签不再单独回补补丁，修复以新的发布标签释出。
 
 ## 报告漏洞
 
-使用本节来告诉人们如何报告漏洞。
+请勿通过公开 issue、讨论区或 Pull Request 报告安全问题。
 
-告诉他们在哪里, 多长时间可以得到一个报告的漏洞的更新;
+- **首选渠道**: 仓库 Security 页面的私密报告入口(Report a vulnerability)。该渠道仅维护者可见，便于协商修复与披露时间。
+- **备用渠道**: 邮件至 <q981331502@163.com>，标题注明 `[Security]`。请先描述问题类型与影响面，细节与样本可通过私密渠道再交换。
 
-如果漏洞被接受或被拒绝, 会有什么结果, 等等。
-<!--
-# Security Policy
+报告请包含以下信息：
 
-## Supported Versions
+- 受影响的功能与版本标签；
+- 部署方式(容器或源码)与相关配置项；
+- 复现步骤或最小复现；
+- 影响面评估，以及是否已在其它环境被利用。
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+## 处理流程
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+1. 确认接收报告，评估影响范围与严重程度。
+2. 必要时与报告者确认复现条件，修复细节通过私密渠道沟通。
+3. 修复在私有分支完成，随下一个发布标签释出。
+4. 修复发布后发布安全公告(GHSA)，并致谢报告者(如报告者同意)。
 
-## Reporting a Vulnerability
+测试范围不包含对生产实例的拒绝服务测试、社会工程与物理访问；此类报告不作为安全问题受理。
 
-Use this section to tell people how to report a vulnerability.
+## 支持范围
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc. -->
+仅为官方镜像与仓库源码的默认配置提供安全支持。部署方自行修改网络边界、代理配置或运行环境后，相关风险由部署方评估。

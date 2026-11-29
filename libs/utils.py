@@ -93,23 +93,22 @@ def varbinary2ip(addr: Union[bytes, int, str]):
 
 
 def is_ip(addr=None):
-    if addr:
-        p = re.compile(r'''
-         ((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?) # IPv4
-         |::ffff:(0:)?((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?) # IPv4 mapped / translated addresses
-         # |fe80:(:[0-9a-fA-F]{1,4}){0,4}(%\w+)? # IPv6 link-local
-         |([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4} # IPv6 full
-         |(([0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4})?::(([0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4})? # IPv6 with ::
-         ''', re.VERBOSE)
-        tmp = p.match(addr)
-        if tmp and tmp[0] == addr:
-            if ':' in tmp[0]:
-                return 6
-            else:
-                return 4
-        else:
-            return 0
-    return 0
+    """返回 IP 版本（4/6），不是 IP 时返回 0。
+
+    用 :mod:`ipaddress` 判定，替代原先手写正则，避免两套 IP 语义。
+    带 zone id 的 IPv6（如 ``fe80::1%eth0``）返回 0：``ip2varbinary`` 用的
+    ``socket.inet_pton`` 不接受 scope id，与原实现保持一致。
+    """
+
+    if not addr or not isinstance(addr, str):
+        return 0
+    try:
+        parsed = ipaddress.ip_address(addr)
+    except ValueError:
+        return 0
+    if parsed.version == 6 and getattr(parsed, "scope_id", None):
+        return 0
+    return parsed.version
 
 
 def urlmatch(url):

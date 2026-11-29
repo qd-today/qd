@@ -214,6 +214,39 @@ docker run --rm -it \
 >
 > 迁移完成并确认可用后, 可设置 `AES_KEY_STRICT=True` 让框架在 `AES_KEY` 仍是默认值时拒绝启动。
 
+## 出站访问策略
+
+模板与任务执行产生的出站请求, 统一按主体判定目标地址, 并把连接锁定到判定通过的 IP, 避免判定与连接解析到不同地址。
+
+### 主体与放行范围
+
+| 主体 | 公网地址 | 私网 / 回环 | 云元数据地址 | 自定义代理 |
+| :-: | :-: | :-: | :-: | :-: |
+| 匿名 | 允许 | 拒绝 | 拒绝 | 禁止 |
+| 普通用户 | 允许 | 拒绝 | 拒绝 | 允许 |
+| 管理员 | 允许 | 允许 | 拒绝 | 允许 |
+
+- 私网与回环的放行主体由 `QD_EGRESS_ALLOW_PRIVATE_FOR` 调整; 需要按 IP 与端口单独放行受限地址时使用 `QD_EGRESS_ALLOW`, 其适用的最低主体由 `QD_EGRESS_ALLOW_FOR` 控制。
+- 云元数据地址(`169.254.0.0/16`、`100.100.100.200`、`fd00:ec2::254`)对任何主体默认拒绝, 不受白名单与主体开关影响, 需 `QD_EGRESS_ALLOW_METADATA=True` 才放行。
+- 域名解析出多个地址时, 全部地址合规才放行。
+
+### 代理
+
+- 代理端点与目标地址使用同一套策略判定, 不允许经代理访问受限地址。
+- `socks5` 由本地解析域名, 连接锁定生效; `socks5h`、`http`、`https` 由代理侧解析, 目标 IP 无法在本地锁定, 仅保留地址判定。如需禁止这类代理, 设置 `QD_EGRESS_ALLOW_REMOTE_DNS_PROXY=False`。
+- 匿名主体始终不能使用自定义代理, 模板中的代理变量对匿名不生效。
+
+### 内部通道
+
+模板中的 `api://` 指向本实例的 `/util/*`, 按内部通道处理, 不参与网络地址判定; 路径按归一化结果判定, 限制在该前缀内。
+
+### 排障
+
+- 拒绝以 `403` 返回, 日志记录 `出站拒绝 subject=... url=... reason=...`。
+- `QD_EGRESS_MODE=log` 时只记录不拦截, 用于定位误判, 不建议用于生产。
+- `QD_EGRESS_DNS_TIMEOUT` 控制判定阶段的域名解析超时, 超时按拒绝处理。
+- 匿名主体的执行频率仍受 `QD_EVIL` 积分机制约束。
+
 ## 配置环境变量
 
 变量名|是否必须|默认值|说明
@@ -265,6 +298,14 @@ PROXY_DIRECT|否|""|全局代理黑名单匹配规则
 NEW_TASK_DELAY|否|1|新建任务后准备时间, 单位为秒, 默认为1秒
 TASK_WHILE_LOOP_TIMEOUT|否|900|任务运行中单个 While 循环最大运行时间, <br>单位为秒, 默认为 15 分钟
 TASK_REQUEST_LIMIT|否|1500|任务运行中单个任务最大请求次数, <br>默认为 1500 次
+QD_EGRESS_MODE|否|enforce|出站策略模式, <br>enforce 按策略拦截, log 仅记录不拦截, **(仅用于排障, 勿用于生产)**
+QD_EGRESS_ALLOW_PRIVATE_FOR|否|admin|允许访问私网与回环地址的最低主体, <br>可选 none / admin / user / all
+QD_EGRESS_ALLOW|否|""|出站白名单, 按解析后的 IP 与端口匹配, <br>如 `192.168.1.0/24,10.0.0.5:8080,[fd00::1]:443`
+QD_EGRESS_ALLOW_FOR|否|admin|白名单适用的最低主体, <br>可选 admin / user / all
+QD_EGRESS_ALLOW_METADATA|否|False|是否放行云元数据地址(169.254.169.254 等), **不建议开启**
+QD_EGRESS_ALLOW_PROXY_FOR|否|user|允许使用自定义代理的最低主体, <br>可选 none / admin / user / all, 匿名恒禁止
+QD_EGRESS_ALLOW_REMOTE_DNS_PROXY|否|True|是否允许代理侧解析域名(socks5h / http / https), <br>开启时目标 IP 锁定不适用, 仅保留地址判定
+QD_EGRESS_DNS_TIMEOUT|否|3.0|出站判定阶段的域名解析超时, 单位为秒, <br>超时按拒绝处理
 USE_PYCURL|否|True|是否启用Pycurl模组
 ALLOW_RETRY|否|True|在Pycurl环境下部分请求可能导致Request错误时, <br>自动修改冲突设置并重发请求
 DNS_SERVER|否|""|通过Curl使用指定DNS进行解析(仅支持Pycurl环境), <br>如 8.8.8.8

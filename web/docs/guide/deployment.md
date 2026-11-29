@@ -214,6 +214,39 @@ docker run --rm -it \
 >
 > Once the migration is done and verified, set `AES_KEY_STRICT=True` to make the framework refuse to start while `AES_KEY` is still the default value.
 
+## Outbound Access Policy
+
+Outbound requests made while running templates and tasks are checked against a subject-based policy, and the connection is pinned to the addresses that passed the check, so that the check and the connection cannot resolve to different targets.
+
+### Subjects and reachable ranges
+
+| Subject | Public addresses | Private / loopback | Cloud metadata | Custom proxy |
+| :-: | :-: | :-: | :-: | :-: |
+| Anonymous | Allowed | Denied | Denied | Denied |
+| Registered user | Allowed | Denied | Denied | Allowed |
+| Administrator | Allowed | Allowed | Denied | Allowed |
+
+- The lowest subject allowed to reach private and loopback addresses is controlled by `QD_EGRESS_ALLOW_PRIVATE_FOR`. Individual restricted targets can be allowed with `QD_EGRESS_ALLOW`, matched by IP and port; the lowest subject it applies to is set by `QD_EGRESS_ALLOW_FOR`.
+- Cloud metadata addresses (`169.254.0.0/16`, `100.100.100.200`, `fd00:ec2::254`) are denied for every subject regardless of the allowlist and subject settings; only `QD_EGRESS_ALLOW_METADATA=True` permits them.
+- When a name resolves to multiple addresses, all of them must pass.
+
+### Proxies
+
+- Proxy endpoints are checked by the same policy as the target, so a proxy cannot be used to reach restricted addresses.
+- `socks5` resolves names locally, so IP pinning applies. `socks5h`, `http` and `https` resolve names on the proxy side, where the target IP cannot be pinned locally and only address checks apply. Set `QD_EGRESS_ALLOW_REMOTE_DNS_PROXY=False` to disallow this mode.
+- Anonymous subjects can never use a custom proxy; proxy variables in templates are ignored for them.
+
+### Internal channel
+
+`api://` in templates points at `/util/*` of the same instance and is handled as an internal channel without network address checks. Its path is checked after normalization and confined to that prefix.
+
+### Troubleshooting
+
+- Denials are returned as `403` and logged as `出站拒绝 subject=... url=... reason=...`.
+- `QD_EGRESS_MODE=log` records denials without blocking, for diagnosing false positives; it is not intended for production.
+- `QD_EGRESS_DNS_TIMEOUT` sets the name resolution timeout for the check; a timeout is treated as a denial.
+- Request volume for anonymous subjects remains subject to the `QD_EVIL` scoring mechanism.
+
 ## Configuration Environment Variables
 
 |variable name|required|default value|description|
@@ -265,6 +298,14 @@ docker run --rm -it \
 |NEW_TASK_DELAY|No|1|Preparation time after new task, default is 1 second|
 |TASK_WHILE_LOOP_TIMEOUT|No|900|Maximum runtime of a single While loop during a task run, <br>the default is 15 minutes|
 |TASK_REQUEST_LIMIT|No|1500|Maximum number of requests per task run, <br>the default is 1500|
+|QD_EGRESS_MODE|No|enforce|Outbound policy mode, <br>`enforce` blocks by policy, `log` records only, **(troubleshooting only, not for production)**|
+|QD_EGRESS_ALLOW_PRIVATE_FOR|No|admin|Lowest subject allowed to reach private and loopback addresses, <br>one of none / admin / user / all|
+|QD_EGRESS_ALLOW|No|""|Outbound allowlist matched against resolved IP and port, <br>e.g. `192.168.1.0/24,10.0.0.5:8080,[fd00::1]:443`|
+|QD_EGRESS_ALLOW_FOR|No|admin|Lowest subject the allowlist applies to, <br>one of admin / user / all|
+|QD_EGRESS_ALLOW_METADATA|No|False|Whether to allow cloud metadata addresses (169.254.169.254 etc.), **not recommended**|
+|QD_EGRESS_ALLOW_PROXY_FOR|No|user|Lowest subject allowed to use a custom proxy, <br>one of none / admin / user / all, always denied for anonymous|
+|QD_EGRESS_ALLOW_REMOTE_DNS_PROXY|No|True|Whether to allow proxies that resolve names remotely (socks5h / http / https), <br>target IP pinning does not apply in this mode, address checks still apply|
+|QD_EGRESS_DNS_TIMEOUT|No|3.0|Name resolution timeout for outbound checks, in seconds, <br>a timeout is treated as a denial|
 |USE_PYCURL|No|True|Whether to enable Pycurl module|
 |ALLOW_RETRY|No|True|When some requests in the Pycurl environment may cause Request errors, <br>automatically modify the conflict settings and resend the request|
 |DNS_SERVER|No|""|Use specified DNS for resolution via Curl (only supports Pycurl environment), <br>such as 8.8.8.8|

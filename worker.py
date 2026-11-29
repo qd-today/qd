@@ -18,6 +18,7 @@ from tornado.concurrent import Future
 
 import config
 from db import DB
+from libs import net_guard
 from libs.fetcher import Fetcher
 from libs.funcs import Cal, Pusher
 from libs.log import Log
@@ -55,10 +56,9 @@ class BaseWorker:
         try:
             async with self.db.transaction() as sql_session:
                 userlist = await self.db.user.list(
-                    fields=('id', 'email', 'status', 'push_batch'),
+                    fields=('id', 'email', 'status', 'push_batch', 'role'),
                     sql_session=sql_session
                 )
-                pushtool = Pusher(self.db, sql_session=sql_session)
                 if userlist:
                     for user in userlist:
                         userid = user['id']
@@ -114,6 +114,10 @@ class BaseWorker:
                                 user_email = user.get('email', 'Unkown')
                                 logger_worker.debug(
                                     "Start push batch log for user %s, email:%s", userid, user_email)
+                                pushtool = Pusher(
+                                    self.db, sql_session=sql_session,
+                                    subject=net_guard.subject_of(user),
+                                )
                                 await pushtool.pusher(userid, {"pushen": bool(push_batch.get("sw", False))}, 4080, title, logtemp)
                                 logger_worker.info(
                                     "Complete push batch log for user %s, email:%s", userid, user_email)
@@ -176,16 +180,18 @@ class BaseWorker:
         is_success = False
         should_push = 0
         userid = None
+        subject = "user"  # 用户对象取不到时的安全默认值
         title = f"QD 定时任务ID {task['id']}-{task.get('note',None)} 完成"
         content = ""
         pushsw = json.loads(task['pushsw'])
         async with self.db.transaction() as sql_session:
-            user = await self.db.user.get(task['userid'], fields=('id', 'email', 'email_verified', 'nickname', 'logtime'), sql_session=sql_session)
-            userid = user['id']
+            user = await self.db.user.get(task['userid'], fields=('id', 'email', 'email_verified', 'nickname', 'logtime', 'role'), sql_session=sql_session)
             if not user:
                 await self.db.tasklog.add(task['id'], False, msg='no such user, disabled.', sql_session=sql_session)
                 await self.db.task.mod(task['id'], next=None, disabled=1, sql_session=sql_session)
                 return False
+            userid = user['id']
+            subject = net_guard.subject_of(user)
 
             tpl = await self.db.tpl.get(task['tplid'], fields=('id', 'userid', 'sitename', 'siteurl', 'tpl', 'interval', 'last_success'), sql_session=sql_session)
             if not tpl:
@@ -213,7 +219,7 @@ class BaseWorker:
 
                 url = parse_url(env['variables'].get('_proxy'))
                 if not url:
-                    new_env, _ = await self.fetcher.do_fetch(fetch_tpl, env)
+                    new_env, _ = await self.fetcher.do_fetch(fetch_tpl, env, subject=subject)
                 else:
                     proxy = {
                         'scheme': url['scheme'],
@@ -222,7 +228,9 @@ class BaseWorker:
                         'username': url['username'],
                         'password': url['password']
                     }
-                    new_env, _ = await self.fetcher.do_fetch(fetch_tpl, env, [proxy])
+                    new_env, _ = await self.fetcher.do_fetch(
+                        fetch_tpl, env, [proxy], subject=subject
+                    )
 
                 variables = await self.db.user.encrypt(task['userid'], new_env['variables'], sql_session=sql_session)
                 session = await self.db.user.encrypt(task['userid'],
@@ -317,7 +325,9 @@ class BaseWorker:
 
         if should_push:
             try:
-                pushtool = Pusher(self.db, sql_session=sql_session)
+                pushtool = Pusher(
+                    self.db, sql_session=sql_session, subject=subject
+                )
                 await pushtool.pusher(userid, pushsw, should_push, title, content)
             except Exception as e:
                 logger_worker.error('taskid:%d push failed! %s', task['id'], str(e), exc_info=config.traceback_print)

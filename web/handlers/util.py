@@ -14,7 +14,6 @@ import urllib
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-import aiohttp
 from Crypto import Random
 from Crypto.Cipher import PKCS1_v1_5
 from Crypto.PublicKey import RSA
@@ -862,35 +861,24 @@ else:
     DDDDOCR_SERVER = None
 
 
-async def get_img_from_url(imgurl):
-    async with aiohttp.ClientSession(conn_timeout=config.connect_timeout) as session:
-        async with session.get(
-            imgurl, verify_ssl=False, timeout=config.request_timeout
-        ) as res:
-            content = await res.read()
-            base64_data = base64.b64encode(content).decode()
-            return base64.b64decode(base64_data)
-
-
 async def get_img(
     img="",
     imgurl="",
 ):
-    if img:
-        # 判断是否为URL
-        if img.startswith("http"):
-            try:
-                return await get_img_from_url(img)
-            except Exception as e:
-                logger_web_handler.debug(
-                    "get_img_from_url error: %s", e, exc_info=config.traceback_print
-                )
-                return base64.b64decode(img)
-        return base64.b64decode(img)
-    elif imgurl:
-        return await get_img_from_url(imgurl)
-    else:
+    """解析 OCR 入参。
+
+    出于安全考虑，服务端不再代为下载图片：``imgurl`` 与 ``img=http...`` 一律拒绝。
+    这样 /util/dddd/* 不再是可被匿名调用的出站通道；需要识别内网图片时，模板先
+    用自己的请求步骤取回内容并转成 base64 再传 ``img``。
+    """
+
+    if imgurl:
+        raise HTTPError(400, reason="imgurl 不再支持，请传入 base64 图片")
+    if not img:
         raise HTTPError(415)
+    if img.startswith("http"):
+        raise HTTPError(400, reason="img 不支持 URL，请传入 base64 图片")
+    return base64.b64decode(img)
 
 
 class DdddOcrHandler(BaseHandler):

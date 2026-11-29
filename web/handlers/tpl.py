@@ -11,6 +11,7 @@ from codecs import escape_decode
 from tornado.web import HTTPError, authenticated
 
 import config
+from libs import net_guard
 from libs.parse_url import parse_url
 from web.handlers.base import BaseHandler, logger_web_handler
 
@@ -113,16 +114,31 @@ class TPLRunHandler(BaseHandler):
                 fetch_tpl = await self.db.user.decrypt(tpl['userid'], tpl['tpl'], sql_session=sql_session)
 
             if not fetch_tpl:
-                fetch_tpl = data.get('tpl')
+                # 自带模板（body 或查询参数）必须绑定主体：匿名只允许按 id 跑公开模板
+                supplied = data.get('tpl')
+                if supplied is None:
+                    raw = self.get_argument('tpl', None)
+                    if raw is not None:
+                        try:
+                            supplied = json.loads(raw)
+                        except Exception as e:
+                            logger_web_handler.debug(
+                                "parse json error: %s", e, exc_info=config.traceback_print
+                            )
+                            raise HTTPError(400) from e
 
-            if not fetch_tpl:
-                try:
-                    fetch_tpl = json.loads(self.get_argument('tpl'))
-                except Exception as e:
-                    logger_web_handler.debug("parse json error: %s", e, exc_info=config.traceback_print)
+                if supplied is not None:
                     if not user:
-                        return await self.render('tpl_run_failed.html', log="请先登录!")
-                    raise HTTPError(400) from e
+                        await self.render(
+                            'tpl_run_failed.html',
+                            log="游客仅可运行公开模板，自定义模板请先登录。",
+                        )
+                        return
+                    fetch_tpl = supplied
+                elif not user:
+                    return await self.render('tpl_run_failed.html', log="请先登录!")
+                else:
+                    raise HTTPError(400)
 
             env = data.get('env')
             if not env:
@@ -135,8 +151,15 @@ class TPLRunHandler(BaseHandler):
                     logger_web_handler.debug("parse json error: %s", e, exc_info=config.traceback_print)
                     raise HTTPError(400) from e
 
+            subject = net_guard.subject_of(user)
             try:
-                url = parse_url(env['variables'].get('_binux_proxy'))
+                # 模板与任务编辑页历史上分别使用 _binux_proxy / _proxy，两个键都要检查，
+                # 只挡一个会被另一个绕过；匿名主体一律不使用自定义代理。
+                proxy_spec = (
+                    env['variables'].get('_binux_proxy')
+                    or env['variables'].get('_proxy')
+                )
+                url = parse_url(proxy_spec) if subject != "anon" else None
                 if url:
                     proxy = {
                         'scheme': url['scheme'],
@@ -145,14 +168,21 @@ class TPLRunHandler(BaseHandler):
                         'username': url['username'],
                         'password': url['password']
                     }
-                    result, _ = await self.fetcher.do_fetch(fetch_tpl, env, [proxy])
+                    result, _ = await self.fetcher.do_fetch(
+                        fetch_tpl, env, [proxy], subject=subject
+                    )
                 elif self.current_user:
-                    result, _ = await self.fetcher.do_fetch(fetch_tpl, env)
+                    result, _ = await self.fetcher.do_fetch(
+                        fetch_tpl, env, subject=subject
+                    )
                 else:
-                    result, _ = await self.fetcher.do_fetch(fetch_tpl, env, proxies=[])
+                    result, _ = await self.fetcher.do_fetch(
+                        fetch_tpl, env, proxies=[], subject=subject
+                    )
             except Exception as e:
-                logger_web_handler.error('UserID:%d tplID:%d failed! \r\n%s', user.get(
-                    'id', -1) or -1, int(tplid or -1), str(e).replace('\\r\\n', '\r\n'), exc_info=config.traceback_print)
+                userid = (user or {}).get('id', -1) or -1
+                tpl_id = int(tplid) if str(tplid).isdigit() else -1
+                logger_web_handler.error('UserID:%d tplID:%d failed! \r\n%s', userid, tpl_id, str(e).replace('\\r\\n', '\r\n'), exc_info=config.traceback_print)
                 await self.render('tpl_run_failed.html', log=str(e))
                 return
 

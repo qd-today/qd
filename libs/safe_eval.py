@@ -32,6 +32,11 @@ from libs.log import Log
 
 __all__ = ['test_expr', 'safe_eval', 'const_eval']
 
+# TODO(dependency): 本模块是复制并自行维护的 opcode 白名单沙箱，每次 CPython 升级
+# 都要对照上游 Odoo 的 _SAFE_OPCODES 同步（3.14 的 LOAD_SMALL_INT、
+# CALL_INTRINSIC_1 已因此适配）。长期应评估迁移到基于 AST 的成熟实现
+# （asteval / simpleeval），以消除与解释器版本的耦合。当前阶段不实施迁移。
+
 # The time module is usually already provided in the safe_eval environment
 # but some code, e.g. datetime.datetime.now() (Windows/Python 2.5.2, bug
 # lp:703841), does import time.

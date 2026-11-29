@@ -13,9 +13,9 @@ import re
 import time
 import traceback
 import urllib.parse as urlparse
+from collections.abc import Iterable
 from datetime import datetime
 from io import BytesIO
-from typing import Dict, Iterable, Tuple
 
 from jinja2.sandbox import SandboxedEnvironment as Environment
 from tornado import httpclient, simple_httpclient
@@ -23,7 +23,7 @@ from tornado.escape import native_str
 from tornado.httputil import HTTPHeaders
 
 import config
-from libs import cookie_utils, utils
+from libs import cookie_utils, net_guard, utils
 from libs.log import Log
 from libs.parse_url import parse_url
 from libs.safe_eval import safe_eval
@@ -42,16 +42,45 @@ if config.use_pycurl:
 else:
     pycurl = None  # pylint: disable=invalid-name
 local_host = f"http://{config.bind}:{config.port}".replace("0.0.0.0", "localhost")
+
+
+def _self_hosts():
+    """本站地址集合，统一由 ``net_guard`` 提供。"""
+
+    return net_guard.default_self_hosts()
+
+
+def _apply_resolve(curl, url, ips):
+    """把 host 钉到已校验 IP，避免 curl 二次解析（DNS rebinding）。
+
+    钉失败必须让请求失败：静默降级等于把已校验的域名交回给 curl 自行解析，
+    校验与连接之间会重新出现 TOCTOU 窗口。
+    """
+
+    if not ips:
+        return
+    parts = urlparse.urlsplit(url)
+    host = parts.hostname
+    if not host:
+        raise net_guard.EgressDenied()
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    entries = [
+        f"{host}:{port}:[{ip}]" if ":" in ip else f"{host}:{port}:{ip}" for ip in ips
+    ]
+    curl.setopt(pycurl.RESOLVE, entries)
+
+
 NOT_RETYR_CODE = config.not_retry_code
 
 
-class Fetcher(object):
+class Fetcher:
     def __init__(self, download_size_limit=config.download_size_limit):
         if pycurl:
             httpclient.AsyncHTTPClient.configure(
                 "tornado.curl_httpclient.CurlAsyncHTTPClient"
             )
         self.client = httpclient.AsyncHTTPClient()
+        self.guard = net_guard.get_guard()
         self.download_size_limit = download_size_limit
         self.jinja_env = Environment()
         self.jinja_env.globals = utils.jinja_globals
@@ -78,7 +107,7 @@ class Fetcher(object):
                 )
                 return True
             except Exception as e:
-                log_error = f"The error occurred when rendering template {key}: {obj[key]} \\r\\n {repr(e)}"
+                log_error = f"The error occurred when rendering template {key}: {obj[key]} \\r\\n {e!r}"
                 raise httpclient.HTTPError(500, log_error)
 
         _render(request, "method")
@@ -105,17 +134,28 @@ class Fetcher(object):
         proxy=None,
         curl_encoding=True,
         curl_content_length=True,
+        rendered=None,
+        decision=None,
     ):
         if proxy is None:
             proxy = {}
         env = obj["env"]
         rule = obj["rule"]
-        request = self.render(obj["request"], env["variables"], env["session"])
+        request = (
+            rendered
+            if rendered is not None
+            else self.render(obj["request"], env["variables"], env["session"])
+        )
 
         method = request["method"]
         url = request["url"]
-        if str(url).startswith("api://"):
+        if decision is not None and decision.rewritten_url:
+            # 内部通道由 guard 给出固定目标，避免重写规则分散在两处
+            url = decision.rewritten_url
+        elif str(url).startswith("api://"):
             url = str(url).replace("api:/", local_host, 1)
+
+        pin_holder = {"ips": tuple(decision.pinned) if decision is not None else ()}
 
         headers = dict((e["name"], e["value"]) for e in request["headers"])
         cookies = dict((e["name"], e["value"]) for e in request["cookies"])
@@ -156,6 +196,22 @@ class Fetcher(object):
                         )
                 if config.dns_server:
                     curl.setopt(pycurl.DNS_SERVERS, config.dns_server)
+                if decision is not None and decision.proxy_dns == "remote":
+                    # 代理侧解析目标域名：RESOLVE 钉不住目标 host，改钉代理端点，
+                    # 避免"以为已 pin"的假象。
+                    phost = (proxy or {}).get("host")
+                    pport = (proxy or {}).get("port") or 1080
+                    if phost and decision.proxy_pinned:
+                        curl.setopt(
+                            pycurl.RESOLVE,
+                            [
+                                f"{phost}:{pport}:[{ip}]" if ":" in ip
+                                else f"{phost}:{pport}:{ip}"
+                                for ip in decision.proxy_pinned
+                            ],
+                        )
+                else:
+                    _apply_resolve(curl, url, pin_holder["ips"])
                 curl.setopt(pycurl.NOPROGRESS, 0)
                 curl.setopt(pycurl.PROGRESSFUNCTION, size_limit)
                 curl.setopt(pycurl.CONNECTTIMEOUT, int(connect_timeout))
@@ -182,7 +238,6 @@ class Fetcher(object):
             connect_timeout=connect_timeout,
             request_timeout=request_timeout,
         )
-
         session = cookie_utils.CookieSession()
         if req.headers.get("cookie"):
             req.headers["Cookie"] = req.headers.pop("cookie")
@@ -393,7 +448,7 @@ class Fetcher(object):
                 )
                 return True
             except Exception as e:
-                log_error = f"The error occurred when rendering template {key}: {obj[key]} \\r\\n {repr(e)}"
+                log_error = f"The error occurred when rendering template {key}: {obj[key]} \\r\\n {e!r}"
                 raise httpclient.HTTPError(500, log_error)
 
         for r in rule.get("success_asserts") or "":
@@ -432,14 +487,14 @@ class Fetcher(object):
                 if "g" in re_m.group(2):
                     find_all = True  # 全局匹配
                 if "i" in re_m.group(2):
-                    flags |= re.I  # 使匹配对大小写不敏感
+                    flags |= re.IGNORECASE  # 使匹配对大小写不敏感
                 if "m" in re_m.group(2):
-                    flags |= re.M  # 多行匹配，影响 ^ 和 $
+                    flags |= re.MULTILINE  # 多行匹配，影响 ^ 和 $
                 if "s" in re_m.group(2):
-                    flags |= re.S  # 使 . 匹配包括换行在内的所有字符
+                    flags |= re.DOTALL  # 使 . 匹配包括换行在内的所有字符
                 if "u" in re_m.group(2):
                     flags |= (
-                        re.U
+                        re.UNICODE
                     )  # 根据Unicode字符集解析字符。这个标志影响 \w, \W, \b, \B.
                 if "x" in re_m.group(2):
                     pass  # flags |= re.X # 该标志通过给予你更灵活的格式以便你将正则表达式写得更易于理解。暂不启用
@@ -540,6 +595,39 @@ class Fetcher(object):
             )
         )
 
+    async def _fetch(self, req, decision):
+        """发请求；无 pycurl 时按请求注入 ``hostname_mapping`` 以锁定连接 IP。"""
+
+        if pycurl:
+            return await self.client.fetch(req)
+        client = simple_httpclient.SimpleAsyncHTTPClient(
+            hostname_mapping=net_guard.pinned_hostname_mapping(req.url, decision)
+        )
+        try:
+            return await client.fetch(req)
+        finally:
+            client.close()
+
+    async def _build(self, obj, subject, **kwargs):
+        """渲染 → 校验 → 构造请求。
+
+        渲染只做一次：guard 校验的 URL 与真正发出去的 URL 必须是同一个字符串，
+        否则模板里的 ``random()`` 之类会让"校验 A、发送 B"。
+        """
+
+        env = obj["env"]
+        rendered = self.render(obj["request"], env["variables"], env["session"])
+        decision = await self.guard.check(
+            rendered.get("url", ""),
+            subject=subject,
+            method=rendered.get("method", "GET"),
+            proxy=kwargs.get("proxy"),
+        )
+        req, rule, env = self.build_request(
+            obj, rendered=rendered, decision=decision, **kwargs
+        )
+        return req, rule, env, decision
+
     async def build_response(
         self,
         obj,
@@ -547,18 +635,20 @@ class Fetcher(object):
         curl_encoding=config.curl_encoding,
         curl_content_length=config.curl_length,
         empty_retry=config.empty_retry,
+        subject="anon",
     ):
         if proxy is None:
             proxy = {}
         try:
-            req, rule, env = self.build_request(
+            req, rule, env, decision = await self._build(
                 obj,
+                subject,
                 download_size_limit=self.download_size_limit,
                 proxy=proxy,
                 curl_encoding=curl_encoding,
                 curl_content_length=curl_content_length,
             )
-            response = await self.client.fetch(req)
+            response = await self._fetch(req, decision)
             logger_fetcher.debug(
                 "%d %s %s %.2fms",
                 response.code,
@@ -576,14 +666,15 @@ class Fetcher(object):
                             req.url,
                             e,
                         )
-                        req, rule, env = self.build_request(
+                        req, rule, env, decision = await self._build(
                             obj,
+                            subject,
                             download_size_limit=self.download_size_limit,
                             proxy=proxy,
                             curl_encoding=False,
                             curl_content_length=curl_content_length,
                         )
-                        e.response = await self.client.fetch(req)
+                        e.response = await self._fetch(req, decision)
                     elif (
                         e.code == 400
                         and e.message == "Bad Request"
@@ -596,14 +687,15 @@ class Fetcher(object):
                             req.url,
                             e,
                         )
-                        req, rule, env = self.build_request(
+                        req, rule, env, decision = await self._build(
                             obj,
+                            subject,
                             download_size_limit=self.download_size_limit,
                             proxy=proxy,
                             curl_encoding=curl_encoding,
                             curl_content_length=False,
                         )
-                        e.response = await self.client.fetch(req)
+                        e.response = await self._fetch(req, decision)
                     elif e.code not in NOT_RETYR_CODE or (
                         empty_retry and not e.response
                     ):
@@ -614,8 +706,20 @@ class Fetcher(object):
                                 req.url,
                                 e,
                             )
-                            client = simple_httpclient.SimpleAsyncHTTPClient()
-                            e.response = await client.fetch(req)
+                            if decision.proxy_dns == "remote":
+                                # 换传输实现会丢掉代理上下文，等于绕过已校验的路径。
+                                logger_fetcher.warning(
+                                    "%s %s [Warning] 代理侧解析域名，跳过 simple_httpclient 兜底重试",
+                                    req.method,
+                                    req.url,
+                                )
+                            else:
+                                client = simple_httpclient.SimpleAsyncHTTPClient(
+                                    hostname_mapping=net_guard.pinned_hostname_mapping(
+                                        req.url, decision
+                                    )
+                                )
+                                e.response = await client.fetch(req)
                         except Exception as e0:
                             logger_fetcher.error(
                                 e.message.replace("\\r\\n", "\r\n")
@@ -662,11 +766,11 @@ class Fetcher(object):
                         reason=e.message,
                         buffer=BytesIO(str(e).encode()),
                     )
-                return (
-                    rule,
-                    env,
-                    e.response,
-                )  # TODO # pylint: disable=return-in-finally,lost-exception
+            return (
+                rule,
+                env,
+                e.response,
+            )
         return rule, env, response
 
     async def fetch(
@@ -676,6 +780,7 @@ class Fetcher(object):
         curl_encoding=config.curl_encoding,
         curl_content_length=config.curl_length,
         empty_retry=config.empty_retry,
+        subject="anon",
     ):
         """
         obj = {
@@ -704,7 +809,7 @@ class Fetcher(object):
             proxy = {}
 
         rule, env, response = await self.build_response(
-            obj, proxy, curl_encoding, curl_content_length, empty_retry
+            obj, proxy, curl_encoding, curl_content_length, empty_retry, subject
         )
 
         env["session"].extract_cookies_to_jar(response.request, response)
@@ -808,7 +913,8 @@ class Fetcher(object):
         proxies=config.proxies,
         request_limit=config.task_request_limit,
         tpl_length=0,
-    ) -> Tuple[Dict, int]:
+        subject="anon",
+    ) -> tuple[dict, int]:
         """
         do a fetch of hole tpl
         """
@@ -871,6 +977,7 @@ class Fetcher(object):
                             proxies=[proxy],
                             request_limit=request_limit,
                             tpl_length=tpl_length,
+                            subject=subject,
                         )
                     env["variables"]["loop_depth"] = str(
                         int(env["variables"].get("loop_depth", "0")) - 1
@@ -887,6 +994,7 @@ class Fetcher(object):
                             proxies=[proxy],
                             request_limit=request_limit,
                             tpl_length=tpl_length,
+                            subject=subject,
                         )
             elif block["type"] == "while":
                 start_time = time.perf_counter()
@@ -925,6 +1033,7 @@ class Fetcher(object):
                             proxies=[proxy],
                             request_limit=request_limit,
                             tpl_length=tpl_length,
+                            subject=subject,
                         )
                     else:
                         if config.debug:
@@ -968,6 +1077,7 @@ class Fetcher(object):
                         proxies=[proxy],
                         request_limit=request_limit,
                         tpl_length=tpl_length,
+                        subject=subject,
                     )
                 else:
                     _, request_limit = await self.do_fetch(
@@ -976,6 +1086,7 @@ class Fetcher(object):
                         proxies=[proxy],
                         request_limit=request_limit,
                         tpl_length=tpl_length,
+                        subject=subject,
                     )
             elif block["type"] == "request":
                 entry = block["entry"]
@@ -985,7 +1096,12 @@ class Fetcher(object):
                     # 在每个请求前检查环境变量中的 _proxy 是否发生变化
                     # 如果 _proxy 变量存在且与当前 proxy 不同，则更新当前代理设置
                     current_proxy = env["variables"].get("_proxy", "")
-                    if current_proxy:
+                    if current_proxy and subject == "anon":
+                        # 模板可以在运行中改写 _proxy；匿名主体不得借它指定代理端点，
+                        # 否则会绕过入口层的门禁。
+                        env["variables"]["_proxy"] = ""
+                        proxy = {}
+                    elif current_proxy:
                         parsed_proxy = parse_url(current_proxy)
                         if parsed_proxy:
                             # 更新当前使用的代理设置
@@ -1014,6 +1130,7 @@ class Fetcher(object):
                             env=env,
                         ),
                         proxy=proxy,
+                        subject=subject,
                     )
                     env = result["env"]
                 except Exception as e:

@@ -18,7 +18,7 @@ from jinja2.nodes import Filter, Name
 from tornado import httpclient
 
 import config
-from libs import json_typing, utils
+from libs import json_typing, net_guard, utils
 from libs.fetcher import Fetcher
 from libs.parse_url import parse_url
 from libs.safe_eval import safe_eval
@@ -26,6 +26,7 @@ from web.handlers.base import BaseHandler, logger_web_handler
 
 
 class HAREditor(BaseHandler):
+    @tornado.web.authenticated
     async def get(self, id=None):
         tplurl = self.get_argument("tplurl", "|").split("|")
         harname = self.get_argument("name", tplurl[0])
@@ -119,6 +120,11 @@ class HAREditor(BaseHandler):
 class HARTest(BaseHandler):
     async def post(self) -> None:
         self.evil(+1)
+        if not self.current_user:
+            self.set_status(401)
+            self.set_header("Content-Type", "text/plain; charset=UTF-8")
+            self.finish("请先登录后再测试")
+            return
         try:
             if "json" in self.request.headers["Content-Type"]:
                 self.request.body = self.request.body.replace(b"\xc2\xa0", b" ")
@@ -326,20 +332,25 @@ class HARTest(BaseHandler):
                 },
             }
         else:
+            subject = net_guard.subject_of(self.current_user)
             # 从环境变量中获取代理设置
             _proxy = parse_url(data["env"]["variables"].get("_proxy", ""))
+            fetch_kwargs = {"subject": subject}
             if _proxy:
-                proxy = {
+                fetch_kwargs["proxy"] = {
                     "scheme": _proxy["scheme"],
                     "host": _proxy["host"],
                     "port": _proxy["port"],
                     "username": _proxy["username"],
                     "password": _proxy["password"],
                 }
-                # 使用指定的代理执行请求
-                ret = await self.fetcher.fetch(data, proxy=proxy)
-            else:
-                ret = await self.fetcher.fetch(data)
+            try:
+                ret = await self.fetcher.fetch(data, **fetch_kwargs)
+            except net_guard.EgressDenied as exc:
+                self.set_status(403)
+                self.set_header("Content-Type", "text/plain; charset=UTF-8")
+                self.finish(str(exc))
+                return
 
             # 保存任务执行结果，确保代理设置被保留在环境变量中
             # 如果在请求过程中修改了_proxy，这里会保留修改后的值

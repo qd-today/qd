@@ -167,6 +167,34 @@ evil_pass_lan_ip = bool(
     strtobool(os.getenv("EVIL_PASS_LAN_IP", "True"))
 )  # 是否针对本机私有IP地址用户及 Localhost_API 请求关闭 evil 限制
 
+# ---- 出站访问策略（libs/net_guard.py）----
+# 主体分级: anon(未登录) / user(普通注册用户) / admin
+egress_mode = str(
+    os.getenv("QD_EGRESS_MODE", "enforce")
+).lower()  # enforce: 按策略拦截; log: 只记录不拦截(仅排障, 勿用于生产)
+egress_allow_private_for = str(
+    os.getenv("QD_EGRESS_ALLOW_PRIVATE_FOR", "admin")
+).lower()  # 允许访问私网/回环的最低主体: none / admin / user / all（云元数据不受此开关控制）
+egress_allow = os.getenv(
+    "QD_EGRESS_ALLOW", ""
+)  # 白名单, 形如 "192.168.1.0/24,10.0.0.5:8080,[fd00::1]:443", 匹配解析后的 IP+端口
+egress_allow_for = str(
+    os.getenv("QD_EGRESS_ALLOW_FOR", "admin")
+).lower()  # 白名单适用的最低主体: admin / user / all
+egress_allow_metadata = bool(
+    strtobool(os.getenv("QD_EGRESS_ALLOW_METADATA", "False"))
+)  # 是否放行云元数据地址(169.254.169.254 等), 强烈建议保持 False
+egress_allow_proxy_for = str(
+    os.getenv("QD_EGRESS_ALLOW_PROXY_FOR", "user")
+).lower()  # 允许使用代理的最低主体: none / admin / user / all（anon 恒禁止）
+egress_allow_remote_dns_proxy = bool(
+    strtobool(os.getenv("QD_EGRESS_ALLOW_REMOTE_DNS_PROXY", "True"))
+)  # 是否允许代理侧解析域名(socks5h/http 代理); 开启时目标 IP 锁定失效, 仅保留地址判定
+egress_dns_timeout = float(
+    os.getenv("QD_EGRESS_DNS_TIMEOUT", "3.0")
+)  # 域名解析超时(秒), 超时视为拒绝
+
+
 # 任务运行相关设置
 worker_method = str(
     os.getenv("WORKER_METHOD", "Queue")

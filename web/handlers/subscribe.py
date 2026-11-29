@@ -19,6 +19,7 @@ from tornado.web import addslash, authenticated
 
 import config
 from config import domain, proxies
+from libs import egress_http, net_guard
 from web.handlers.base import BaseHandler, BaseWebSocketHandler, logger_web_handler
 
 
@@ -92,7 +93,7 @@ class SubscribeUpdatingHandler(BaseWebSocketHandler):
 
         return origin.endswith(domain) or host.lower() == origin
 
-    async def update(self, userid):
+    async def update(self, userid, subject="anon"):
         SubscribeUpdatingHandler.updating = True
         SubscribeUpdatingHandler.updating_start_time = int(time.time())
         success = False
@@ -147,8 +148,12 @@ class SubscribeUpdatingHandler(BaseWebSocketHandler):
                         )
 
                         hfile_link = url + "/tpls_history.json"
+                        decision = await egress_http.check(
+                            hfile_link, subject=subject, method="GET", proxy=proxy
+                        )
                         hfile = {"har": {}}
-                        async with aiohttp.ClientSession(
+                        async with egress_http.session(
+                            decision,
                             timeout=aiohttp.ClientTimeout(
                                 total=config.connect_timeout * 10,
                                 connect=config.connect_timeout * 5,
@@ -210,6 +215,9 @@ class SubscribeUpdatingHandler(BaseWebSocketHandler):
                                     if int(tpl[0]["version"]) < int(har["version"]):
                                         if har["content"] == "":
                                             har_url = f"{url}/{quote(har['filename'])}"
+                                            await egress_http.check(
+                                                har_url, subject=subject, method="GET", proxy=proxy
+                                            )
                                             await asyncio.sleep(0.001)
                                             async with session.get(
                                                 har_url,
@@ -260,6 +268,9 @@ class SubscribeUpdatingHandler(BaseWebSocketHandler):
                                 else:
                                     if har["content"] == "":
                                         har_url = f"{url}/{quote(har['filename'])}"
+                                        await egress_http.check(
+                                            har_url, subject=subject, method="GET", proxy=proxy
+                                        )
                                         await asyncio.sleep(0.001)
                                         async with session.get(
                                             har_url,
@@ -442,7 +453,7 @@ class SubscribeUpdatingHandler(BaseWebSocketHandler):
         else:
             self.write_message({"code": 1000, "message": "开始更新..."})
             try:
-                await self.update(userid)
+                await self.update(userid, net_guard.subject_of(user))
             except Exception as e:
                 SubscribeUpdatingHandler.updating = False
                 raise e

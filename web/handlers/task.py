@@ -15,6 +15,7 @@ from tornado.iostream import StreamClosedError
 from tornado.web import HTTPError, authenticated
 
 import config
+from libs import net_guard
 from libs.funcs import Cal, Pusher
 from libs.parse_url import parse_url
 from web.handlers.base import BaseHandler, logger_web_handler
@@ -348,16 +349,18 @@ class TaskRunHandler(BaseHandler):
 
             pushsw = json.loads(task["pushsw"])
             newontime = json.loads(task["newontime"])
-            pushertool = Pusher(self.db, sql_session=sql_session)
+            subject = net_guard.subject_of(self.current_user)
+            pushertool = Pusher(self.db, sql_session=sql_session, subject=subject)
             caltool = Cal()
-
             try:
                 # 获取初始代理设置（任务编辑页设置的代理）
                 url = parse_url(env["variables"].get("_proxy", ""))
                 if not url:
                     # 如果任务编辑页没有设置代理，使用默认方式执行
                     # 在执行过程中，env['variables']['_proxy'] 可能会被修改
-                    new_env, _ = await self.fetcher.do_fetch(fetch_tpl, env)
+                    new_env, _ = await self.fetcher.do_fetch(
+                        fetch_tpl, env, subject=subject
+                    )
                 else:
                     # 使用任务编辑页设置的初始代理开始执行
                     # 但在执行过程中，可能会通过修改 env['variables']['_proxy'] 来改变代理
@@ -368,7 +371,9 @@ class TaskRunHandler(BaseHandler):
                         "username": url["username"],
                         "password": url["password"],
                     }
-                    new_env, _ = await self.fetcher.do_fetch(fetch_tpl, env, [proxy])
+                    new_env, _ = await self.fetcher.do_fetch(
+                        fetch_tpl, env, [proxy], subject=subject
+                    )
 
                 # 在任务完成后，new_env['variables'] 中将包含最后使用的 _proxy 值
             except Exception as e:
