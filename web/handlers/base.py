@@ -183,6 +183,14 @@ class BaseHandler(_BaseHandler):
             raise HTTPError(401)
         return obj
 
+    def check_userid(self, userid):
+        # URL 中的 userid 只用于寻址，不能作为授权依据；仅本人或管理员可操作
+        user = self.current_user
+        if not user or (int(userid) != user['id'] and not user.get('isadmin')):
+            self.evil(+5)
+            raise HTTPError(401)
+        return int(userid)
+
 
 class BaseWebSocketHandler(_BaseHandler, tornado.websocket.WebSocketHandler):
     async def prepare(self):

@@ -48,7 +48,7 @@ class TaskMultiOperateHandler(BaseHandler):
 
     @authenticated
     async def post(self, userid):
-        # user = self.current_user
+        user = self.current_user
         try:
             envs = {}
             for key in self.request.body_arguments:
@@ -70,7 +70,7 @@ class TaskMultiOperateHandler(BaseHandler):
                     async with self.db.transaction() as sql_session:
                         task = await self.db.task.get(taskid, fields=('id', 'note', 'tplid', 'userid'), sql_session=sql_session)
                         if task:
-                            if task['userid'] == int(userid):
+                            if task['userid'] == user['id']:
                                 if tasktype == 'disable':
                                     await self.db.task.mod(taskid, disabled=True, sql_session=sql_session)
                                 if tasktype == 'enable':
@@ -141,14 +141,14 @@ class GetTasksInfoHandler(BaseHandler):
             envs = {}
             for key in self.request.body_arguments:
                 envs[key] = self.get_body_arguments(key)
-            # user = self.current_user
+            user = self.current_user
             tasks = []
             for taskid, selected in envs.items():
                 if isinstance(selected[0], bytes):
                     selected[0] = selected[0].decode()
                 if selected[0] == 'true':
-                    task = await self.db.task.get(taskid, fields=('id', 'note', 'tplid'))
-                    if task:
+                    task = await self.db.task.get(taskid, fields=('id', 'note', 'tplid', 'userid'))
+                    if task and self.permission(task, 'r'):
                         sitename = (await self.db.tpl.get(task['tplid'], fields=('sitename',)))['sitename']
                         task['sitename'] = sitename
                         tasks.append(task)

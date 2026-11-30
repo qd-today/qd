@@ -550,6 +550,9 @@ class TaskLogDelHandler(BaseHandler):
     @authenticated
     async def post(self, taskid):
         # user = self.current_user
+        self.check_permission(
+            await self.db.task.get(taskid, fields=("userid",)), "w"
+        )
         envs = {}
         for key in self.request.body_arguments:
             envs[key] = self.get_body_arguments(key)
@@ -708,6 +711,9 @@ class TaskSetTimeHandler(BaseHandler):
 
     @authenticated
     async def post(self, taskid):
+        self.check_permission(
+            await self.db.task.get(taskid, fields=("userid",)), "w"
+        )
         log = "设置成功"
         try:
             envs = {}
@@ -773,7 +779,9 @@ class TaskGroupHandler(BaseHandler):
     @authenticated
     async def get(self, taskid):
         user = self.current_user
-        group_now = (await self.db.task.get(taskid, fields=("_groups",)))["_groups"]
+        group_now = self.check_permission(
+            await self.db.task.get(taskid, fields=("userid", "_groups")), "r"
+        )["_groups"]
         _groups = []
         for task in await self.db.task.list(
             user["id"], fields=("_groups",), limit=None
@@ -790,6 +798,9 @@ class TaskGroupHandler(BaseHandler):
 
     @authenticated
     async def post(self, taskid):
+        self.check_permission(
+            await self.db.task.get(taskid, fields=("userid",)), "w"
+        )
         envs = {}
         for key in self.request.body_arguments:
             envs[key] = self.get_body_arguments(key)
@@ -815,6 +826,8 @@ class TaskGroupHandler(BaseHandler):
 class TasksDelHandler(BaseHandler):
     @authenticated
     async def post(self, userid):  # pylint: disable=unused-argument
+        # 异常分支的日志会引用 taskid，进入循环前先给出初值
+        taskid = None
         try:
             # user = self.current_user
             envs = {}
@@ -850,13 +863,22 @@ class TasksDelHandler(BaseHandler):
                         if new_group == "":
                             new_group = "None"
                         for taskid in taskids:
+                            self.check_permission(
+                                await self.db.task.get(
+                                    taskid,
+                                    fields=("id", "userid"),
+                                    sql_session=sql_session,
+                                ),
+                                "w",
+                            )
                             await self.db.task.mod(
-                                taskid, groups=new_group, sql_session=sql_session
+                                taskid, _groups=new_group, sql_session=sql_session
                             )
 
                 await self.finish(
                     '<h1 class="alert alert-success text-center">操作成功</h1>'
                 )
+                return
             raise Exception("taskids not found!")
         except Exception as e:
             logger_web_handler.error(

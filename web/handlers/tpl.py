@@ -204,7 +204,9 @@ class TPLGroupHandler(BaseHandler):
     @authenticated
     async def get(self, tplid):
         user = self.current_user
-        group_now = (await self.db.tpl.get(tplid, fields=('_groups',)))['_groups']
+        group_now = self.check_permission(
+            await self.db.tpl.get(tplid, fields=('userid', '_groups')), 'r'
+        )['_groups']
         # tasks = []
         _groups = []
         tpls = await self.db.tpl.list(userid=user['id'], fields=('_groups',), limit=None)
@@ -217,6 +219,9 @@ class TPLGroupHandler(BaseHandler):
 
     @authenticated
     async def post(self, tplid):
+        self.check_permission(
+            await self.db.tpl.get(tplid, fields=('userid',)), 'w'
+        )
         envs = {}
         for key in self.request.body_arguments:
             envs[key] = self.get_body_arguments(key)

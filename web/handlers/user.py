@@ -44,10 +44,12 @@ def tostr(s):
 class UserRegPush(BaseHandler):
     @authenticated
     async def get(self, userid):
+        self.check_userid(userid)
         await self.render('user_register_pusher.html', userid=userid)
 
     @authenticated
     async def post(self, userid):
+        self.check_userid(userid)
         envs = {}
         for key in self.request.body_arguments:
             envs[key] = self.get_body_arguments(key)
@@ -233,6 +235,7 @@ class UserRegPush(BaseHandler):
 class UserRegPushSw(BaseHandler):
     @authenticated
     async def get(self, userid):
+        self.check_userid(userid)
         tasks = []
         for task in await self.db.task.list(userid, fields=('id', 'tplid', 'note', 'disabled', 'ctime', 'pushsw'), limit=None):
             tpl = await self.db.tpl.get(task['tplid'], fields=('id', 'userid', 'sitename', 'siteurl', 'banner', 'note'))
@@ -271,6 +274,7 @@ class UserRegPushSw(BaseHandler):
 
     @authenticated
     async def post(self, userid):
+        self.check_userid(userid)
         try:
             async with self.db.transaction() as sql_session:
                 tasks = []
@@ -685,6 +689,7 @@ class UserPushShowPvar(BaseHandler):
 class CustomPusherHandler(BaseHandler):
     @authenticated
     async def get(self, userid):
+        self.check_userid(userid)
         diypusher = (await self.db.user.get(userid, fields=('diypusher',)))['diypusher']
         diypusher = json.loads(diypusher) if (diypusher != '') else {'mode': 'GET'}
         await self.render('user_register_cus_pusher.html', userid=userid, diypusher=diypusher)
@@ -692,6 +697,7 @@ class CustomPusherHandler(BaseHandler):
 
     @authenticated
     async def post(self, userid):
+        self.check_userid(userid)
         try:
             envs = {}
             for k, _ in self.request.body_arguments.items():
@@ -723,6 +729,7 @@ class CustomPusherHandler(BaseHandler):
 class UserSetNewPWDHandler(BaseHandler):
     @authenticated
     async def get(self, userid):
+        self.check_userid(userid)
         email = (await self.db.user.get(userid, fields=('email',)))['email']
         await self.render('user_setnewpwd.html', userid=userid, usermail=email)
         return
