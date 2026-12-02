@@ -27,6 +27,8 @@ FROM a76yyyy/pycurl:${PYCURL_TAG_PREFIX}${PYCURL_RELEASE}-wheelhouse AS wh-pycur
 FROM ${BASE_IMAGE}
 
 ARG ALPINE_VERSION
+# 自动平台参数要在 FROM 之后重新声明才能用于 RUN
+ARG TARGETVARIANT
 LABEL maintainer="a76yyyy <q981331502@163.com>"
 LABEL org.opencontainers.image.source=https://github.com/qd-today/qd
 
@@ -66,9 +68,26 @@ ENV UV_PYTHON=/usr/bin/python3
 #
 # 系统包取三个清单的并集（三个仓库各自只列自己需要的），再补上 ddddocr 那层的便利包
 # （bash 给 update.sh 用、tzdata 给 zoneinfo、icu-data-en 给 onnxruntime 的 libicu）。
+#
+# armv6 必须让 QEMU 按真实 CPU 模拟（TARGETVARIANT=v6 → arm1176）：QEMU 默认模拟「能模拟
+# 的全部特性」，容器里 uname 报 armv7l，uv 于是认为 musllinux_1_2_armv7l 的预编译轮子可用
+# ——aiohttp 等 7 个包在 PyPI 上就有这种轮子，装进镜像后在 Pi Zero 上 import 即 SIGILL。
+#
+# 定成 armv6 后这些轮子自然不匹配，但还不算修完：aio-libs 一族（aiohttp / yarl / multidict /
+# frozenlist / propcache / charset-normalizer）同时发布 py3-none-any 兜底轮子，uv 会静默装上
+# 纯 Python 版，C 加速全丢——在 1 GHz 单核上这是实打实的性能损失。所以 armv6 用
+# --no-binary :all: 把每个带 sdist 的包都交给本地 gcc（Alpine armhf 默认 -march=armv6），
+# 只给自家 wheelhouse 的 pycurl 留例外：它已在构建期按真实指令集断言并打上
+# musllinux_1_2_armv6l 标签，重新编译反而丢掉自包含的 .libs/。
+#
+# 导出必须写在 uv 之前：QEMU_CPU 只对新起的进程生效，改不了已经在跑的 shell 自身。
 RUN \
     --mount=type=bind,from=wh-pycurl,source=/wheels,target=/w3 \
     set -eu && \
+    if [ "${TARGETVARIANT:-}" = "v6" ]; then \
+        export QEMU_CPU=arm1176; \
+        uv_args="--no-binary :all: --only-binary pycurl"; \
+    else uv_args=""; fi && \
     { [ -z "$APK_MIRROR" ] || sed -i "s|https://dl-cdn.alpinelinux.org|$APK_MIRROR|g" /etc/apk/repositories; } && \
     apk add --update --no-cache \
         build-base python3-dev linux-headers libffi-dev \
@@ -78,6 +97,7 @@ RUN \
     uv pip sync --python .venv/bin/python --no-cache \
         --index-url "${PIP_MIRROR:-https://pypi.org/simple}" \
         --extra-index-url file:///w3/simple \
+        ${uv_args} \
         /tmp/req.txt && \
     .venv/bin/python -c "import pycurl; \
         assert pycurl.version.startswith('PycURL/7.49.0'), pycurl.version; \
