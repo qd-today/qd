@@ -4,11 +4,43 @@
 # Copyright © 2016 Binux <roy@binux.me>
 
 import asyncio
+import importlib.util
 import json
 import logging
 import os
 import platform
 import sys
+
+# 依赖装在服务目录的 .venv 里，启动命令却是 `python run.py`，靠 PATH 把 .venv/bin 置顶。
+# 容器沿用旧镜像的环境变量、或热更新后只重启时，PATH 里没有 .venv/bin，python 落到
+# 系统解释器上，第一条第三方导入就失败，容器随之进入重启循环。这里在导入第三方库
+# 之前自纠：当前解释器缺依赖而 .venv 可用时，切换过去重新执行本脚本。
+_VENV_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.venv')
+_VENV_PYTHON = os.path.join(_VENV_DIR, 'bin', 'python')
+
+
+def _ensure_venv_interpreter():
+    # 用环境变量做一次性标记：切换后仍缺依赖时不再反复 exec，退回正常的 ImportError
+    if os.environ.get('QD_VENV_BOOTSTRAPPED') or not os.access(_VENV_PYTHON, os.X_OK):
+        return
+    # 已在虚拟环境里（uv / venv 建的都有 pyvenv.cfg，sys.prefix 指向它）则无需处理
+    if os.path.realpath(sys.prefix) == os.path.realpath(_VENV_DIR):
+        return
+    if importlib.util.find_spec('tornado') is not None:
+        return
+    os.environ['QD_VENV_BOOTSTRAPPED'] = '1'
+    sys.stderr.write('[QD] 当前解释器 %s 缺少依赖，切换到 %s\n'
+                     % (sys.executable, _VENV_PYTHON))
+    sys.stderr.flush()
+    try:
+        # execv 不走 PATH，直接用绝对路径；环境变量随之继承，标记也一并生效
+        os.execv(_VENV_PYTHON, [_VENV_PYTHON, os.path.abspath(__file__)] + sys.argv[1:])
+    except OSError as e:
+        sys.stderr.write('[QD] 切换解释器失败（%s），继续用当前解释器启动\n' % e)
+        sys.stderr.flush()
+
+
+_ensure_venv_interpreter()
 
 import tornado.log
 from tornado.httpserver import HTTPServer
