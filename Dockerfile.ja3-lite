@@ -19,7 +19,7 @@ ARG BASE_IMAGE=alpine:${ALPINE_VERSION}
 # 与镜像构建同一批 wheel，不在脚本里维护第二份版本号。
 # 放在第一个 FROM 之前，才能用于 FROM；RUN --mount 的 from= 不支持变量
 # 展开，所以先声明成 stage 再引用 stage 名。
-ARG PYCURL_RELEASE=2.0.5
+ARG PYCURL_RELEASE=2.0.6
 # 主线为空；ja3 线是 ja3-
 ARG PYCURL_TAG_PREFIX=ja3-
 
@@ -86,7 +86,10 @@ RUN \
     set -eu && \
     if [ "${TARGETVARIANT:-}" = "v6" ]; then \
         export QEMU_CPU=arm1176; \
-        uv_args="--no-binary :all: --only-binary pycurl"; \
+        # armv6 上多数包没有 musllinux 轮子，必须源码编译；pycurl 与 cryptography
+        # 是例外——它们由各自的 wheelhouse 提供 armv6l 轮子，强制源码编译反而需要
+        # Rust 工具链而失败。
+        uv_args="--no-binary :all: --only-binary pycurl --only-binary cryptography"; \
     else uv_args=""; fi && \
     { [ -z "$APK_MIRROR" ] || sed -i "s|https://dl-cdn.alpinelinux.org|$APK_MIRROR|g" /etc/apk/repositories; } && \
     apk add --update --no-cache \
