@@ -271,6 +271,13 @@
 
     </tbody>
   </table>
+  <div class="alert alert-info">
+    <p><strong>POST 请求示例：</strong>对于已实现 <code>post</code> 方法的接口（例如 <code>/util/unicode</code>），可以把查询参数放入表单请求体，参数名称、URL 编码要求和返回格式保持不变：</p>
+    <pre>curl -X POST 'http://localhost:8923/util/unicode' \
+  --data-urlencode 'html_unescape=false' \
+  --data-urlencode 'content=\u4f60\u597d'</pre>
+    <p>请使用 <code>application/x-www-form-urlencoded</code> 表单编码；直接发送原始 JSON 时，该接口不会按表单参数读取。如果实例要求登录，请同时携带已登录会话的 Cookie。</p>
+  </div>
   <h2>
     常用参数及过滤器
   </h2>
