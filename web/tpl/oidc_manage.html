@@ -22,6 +22,7 @@
     {% set oidc_error_texts = {
       'provider_not_found': '第三方登录提供方不存在或已禁用。',
       'discovery_failed': '无法连接身份提供方，请稍后重试或联系管理员。',
+      'egress_denied': '服务器拒绝访问该身份提供方，请联系管理员。',
       'metadata_invalid': '身份提供方配置无效，请联系管理员。',
       'not_configured': '第三方登录尚未正确配置，请联系管理员。',
       'state_mismatch': '登录会话已失效或被篡改，请重新发起操作。',

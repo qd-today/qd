@@ -5,8 +5,9 @@
 `TestValidateMetadataIssuer`），因为这类私有函数没有更合适的归属文件。
 
 设计要点：
-- 全部离线：自己用 `rsa` 生成 RSA 密钥、用 `python-jose` 构造本地 JWKS 与签名
-  id_token，绝不访问真实 IdP（那是 e2e 的活）。这样 claim 校验矩阵可以确定性复现。
+- 全部离线：自己用 `cryptography` 生成 RSA / EC 密钥、用 `joserfc` 构造本地 JWKS
+  与签名 id_token，绝不访问真实 IdP（那是 e2e 的活）。这样 claim 校验矩阵可以
+  确定性复现。
 - provider / metadata / jwks 都是**普通 dict**（契约 §4.4 的入参形态），
   所以测试不需要网络、不需要真实 discovery。
 - provider 配置校验发生在 `config.py` 导入期，本进程内的 `config` 已经被
@@ -28,8 +29,11 @@ for _p in (ROOT, HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import rsa  # noqa: E402
-from jose import jwk, jwt  # noqa: E402
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec as cesec  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import rsa as cesrsa  # noqa: E402
+from joserfc import jwt as joserfc_jwt  # noqa: E402
+from joserfc.jwk import ECKey, RSAKey  # noqa: E402
 
 # 测试用常量
 ISSUER = 'https://idp.example.test/realms/qd'
@@ -49,24 +53,28 @@ def s256(verifier: str) -> str:
     return b64url(hashlib.sha256(verifier.encode('ascii')).digest())
 
 
+def _pem(priv) -> str:
+    return priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode('ascii')
+
+
 def make_rsa_key(kid: str = 'test-kid-1'):
     """生成一把 2048 位 RSA 私钥，返回 (private_pem, public_jwk_dict)。"""
-    _pub, priv = rsa.newkeys(2048)
-    key = jwk.construct(priv.save_pkcs1(), algorithm='RS256')
-    public = key.public_key().to_dict()
+    priv = cesrsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = RSAKey.import_key(_pem(priv)).as_dict(public_key=True)
     public.update({'kid': kid, 'use': 'sig', 'alg': 'RS256'})
-    return priv.save_pkcs1().decode('ascii'), public
+    return _pem(priv), public
 
 
 def make_ec_key(kid: str = 'test-ec-1'):
     """生成一把 P-256 EC 私钥，返回 (private_pem, public_jwk_dict)。"""
-    from ecdsa import NIST256p, SigningKey
-    sk = SigningKey.generate(curve=NIST256p)
-    pem = sk.to_pem().decode('ascii')
-    key = jwk.construct(pem, algorithm='ES256')
-    public = key.public_key().to_dict()
+    priv = cesec.generate_private_key(curve=cesec.SECP256R1())
+    public = ECKey.import_key(_pem(priv)).as_dict(public_key=True)
     public.update({'kid': kid, 'use': 'sig', 'alg': 'ES256'})
-    return pem, public
+    return _pem(priv), public
 
 
 def jwks_doc(*public_keys) -> dict:
@@ -121,11 +129,22 @@ def claims(**overrides) -> dict:
 
 
 def sign(private_pem: str, payload: dict, kid: str = 'test-kid-1', algorithm: str = 'RS256') -> str:
-    return jwt.encode(payload, private_pem, algorithm=algorithm, headers={'kid': kid})
+    """用私钥 PEM 签一个 JWS。
+
+    joserfc 的 jwt.encode 签名是 `encode(header, claims, key, algorithms=[alg])`
+    ——**header 在前**，且 key 要的是 key 对象而不是 PEM 字符串，故先按算法前缀
+    分派到 RSAKey / ECKey 再 import_key(PEM)。RSAKey 同时覆盖 RS* 与 PS*。
+    """
+    key_cls = ECKey if algorithm.startswith('ES') else RSAKey
+    key = key_cls.import_key(private_pem)
+    header = {'alg': algorithm, 'typ': 'JWT'}
+    if kid:
+        header['kid'] = kid
+    return joserfc_jwt.encode(header, payload, key, algorithms=[algorithm])
 
 
 def unsigned_token(payload: dict, kid: str = 'test-kid-1') -> str:
-    """手工构造 alg=none 的 token（python-jose 拒绝签发它，只能手搓）。"""
+    """手工构造 alg=none 的 token（任何合规库都不签发它，只能手搓）。"""
     header = {'alg': 'none', 'typ': 'JWT', 'kid': kid}
     return f'{b64url(json.dumps(header).encode())}.{b64url(json.dumps(payload).encode())}.'
 
@@ -133,9 +152,9 @@ def unsigned_token(payload: dict, kid: str = 'test-kid-1') -> str:
 def hs256_confusion_token(payload: dict, rsa_public_pem: str, kid: str = 'test-kid-1') -> str:
     """经典算法混淆攻击：header 声称 HS256，用 RSA **公钥 PEM** 当 HMAC 密钥签名。
 
-    python-jose 在签发侧就拒绝把非对称 PEM 当 HMAC secret（JWKError），
-    所以这里手工按 JWS 规范算 HMAC——这正是攻击者会做的事。
-    若被测实现把公钥当 HMAC secret 且把 HS256 放进白名单，这个 token 会被验通过。
+    库在签发侧就会拒绝把非对称 PEM 当 HMAC secret，所以这里手工按 JWS 规范算
+    HMAC——这正是攻击者会做的事。若被测实现把公钥当 HMAC secret 且把 HS256 放进
+    白名单，这个 token 会被验通过。
     """
     header = {'alg': 'HS256', 'typ': 'JWT', 'kid': kid}
     signing_input = (

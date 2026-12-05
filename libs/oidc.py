@@ -9,7 +9,7 @@ OIDC (OpenID Connect) 核心逻辑
 - 发现文档 / JWKS 获取与进程内缓存
 - 授权 URL 构造 (强制 PKCE S256)
 - 授权码换 token (client_secret_post / client_secret_basic)
-- id_token 校验 (python-jose, 显式算法白名单)
+- id_token 校验 (joserfc 验签 + authlib at_hash, 显式算法白名单)
 
 本模块不处理任何 Web 路由与 Cookie, 由 web/handlers/oidc.py 负责。
 '''
@@ -17,32 +17,45 @@ OIDC (OpenID Connect) 核心逻辑
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import secrets
 import time
 from urllib.parse import urlencode
 
 import aiohttp
-from jose import jwk as jose_jwk
-from jose import jwt as jose_jwt
-from jose.exceptions import JOSEError
+# 验签用 joserfc; at_hash 的哈希口径借 authlib 的 create_half_hash (左半摘要 +
+# base64url 去填充), 只借这一个工具函数, 不引它的 httpx client 集成栈——那会与
+# libs/egress_http.py 的 aiohttp 连接钉住 (PinnedResolver) 冲突。
+from authlib.oidc.core.util import create_half_hash
+from joserfc import jwt as joserfc_jwt
+from joserfc.errors import JoseError
+from joserfc.jwk import KeySet
 
 import config
+from libs import egress_http, net_guard
 from libs.log import Log
 
 logger_oidc = Log('QD.OIDC').getlogger()
 
-# 允许的 id_token 签名算法白名单: 只接受非对称签名, 明确排除 none / HS* / PS*。
-# 排除 PS* 的原因: python-jose 3.5.0 的 ALGORITHMS.SUPPORTED 不含 PS* (RSA_DS 只有
-# RS256/RS384/RS512), jws 预检直接抛 JWSError: Algorithm PS256 not supported ——
-# 换任何 backend 都一样; 而绕过 jose 用底层 pycryptodome 自建 PSS 校验属于手搓,
-# 换成支持 PS* 的库则必然拉入 cryptography (见 pyproject.toml 的架构约束)。
+# 允许的 id_token 签名算法白名单: 只接受非对称签名, 明确排除 none / HS*。
+# 换库后 PS* 重新可用: python-jose 的 ALGORITHMS.SUPPORTED 里没有任何 PS*
+# (RSA_DS 只有 RS256/RS384/RS512), 而 Keycloak 的 discovery 文档默认就宣称支持
+# PS*, 于是「realm 改用 PS256 签名」这种纯 IdP 侧配置会让登录失败, 且失败信息
+# (cannot construct JWKS key) 指向错误方向。joserfc 的默认注册表含全部 PS*。
+# 仍须显式排除 none 与 HS*: joserfc 默认注册表里也有这两个家族, 白名单必须由我们
+# 掌控而不是靠库的默认值。取舍详见 pyproject.toml 的 OIDC 依赖段。
 SUPPORTED_ID_TOKEN_ALGS = frozenset(
     (
         'RS256', 'RS384', 'RS512',
         'ES256', 'ES384', 'ES512',
+        'PS256', 'PS384', 'PS512',
     )
 )
+
+# exp/nbf/iat 允许的时钟偏差 (秒)。joserfc 不做 leeway, 故由本模块自己判定;
+# 判据是「严格小于 now - leeway 才算过期」, 相等时放行。
+ID_TOKEN_LEEWAY = 60
 
 # 发现文档 / JWKS 缓存 TTL (秒)
 METADATA_CACHE_TTL = 3600
@@ -59,7 +72,7 @@ class OidcError(Exception):
     code 取值:
         provider_not_found / discovery_failed / metadata_invalid /
         token_exchange_failed / invalid_id_token / nonce_mismatch /
-        email_missing / invalid_response / state_mismatch ...
+        email_missing / invalid_response / state_mismatch / egress_denied ...
     '''
 
     def __init__(self, code, message=None):
@@ -129,11 +142,22 @@ def _get_lock(locks, key):
     return lock
 
 
-async def _http_get_json(url):
-    '''GET 一个 JSON 文档, 失败抛 OidcError(invalid_response), 不泄漏上游正文。'''
+async def _http_get_json(url, egress_subject='anon'):
+    '''
+    GET 一个 JSON 文档, 失败抛 OidcError(invalid_response), 不泄漏上游正文。
+
+    出站判定复用框架既有的 libs.net_guard / libs.egress_http (与 libs/funcs.py、
+    libs/fetcher.py、web/handlers/subscribe.py 同一套策略), 不自建信任层: 先按
+    解析后的 IP 判定, 再把判定结果锁定到连接 (PinnedResolver) 以防 DNS rebinding。
+    egress_subject 是发起判定的主体 (anon/user/admin), 取值与 net_guard.subject_of()
+    一致; 默认 'anon' 是最严档, 漏传不会放宽策略。被拒时守卫自己已记 warning
+    (含 subject/url/reason), 这里只把它转成 OidcError 让 handler 走既有的
+    oidc_error 重定向, 不重复打日志。
+    '''
     timeout = aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        decision = await egress_http.check(url, subject=egress_subject)
+        async with egress_http.session(decision, timeout=timeout) as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
                     raise OidcError(
@@ -141,6 +165,8 @@ async def _http_get_json(url):
                         'unexpected status %s from %s' % (resp.status, url),
                     )
                 raw = await resp.content.read(MAX_RESPONSE_BYTES + 1)
+    except net_guard.EgressDenied as e:
+        raise OidcError('egress_denied', str(e)) from e
     except OidcError:
         raise
     except Exception as e:
@@ -157,14 +183,26 @@ async def _http_get_json(url):
     return data
 
 
-async def _http_post_form_json(url, data, auth=None):
-    '''POST application/x-www-form-urlencoded, 返回 JSON; 不泄漏上游正文。'''
+async def _http_post_form_json(url, data, auth=None, egress_subject='anon'):
+    '''
+    POST application/x-www-form-urlencoded, 返回 JSON; 不泄漏上游正文。
+
+    出站判定同 _http_get_json (见其 docstring)。token_endpoint 来自发现文档, 即
+    IdP 侧可控, 因此这里比发现文档本身是更实际的 SSRF 面: 被劫持的 IdP 可把
+    token_endpoint 指向内网服务或云元数据地址, 接入守卫后这类目标会被拒绝
+    (元数据地址对任何主体默认拒绝, 白名单不能覆盖)。
+    '''
     timeout = aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        decision = await egress_http.check(
+            url, subject=egress_subject, method='POST'
+        )
+        async with egress_http.session(decision, timeout=timeout) as session:
             async with session.post(url, data=data, auth=auth) as resp:
                 raw = await resp.content.read(MAX_RESPONSE_BYTES + 1)
                 status = resp.status
+    except net_guard.EgressDenied as e:
+        raise OidcError('egress_denied', str(e)) from e
     except Exception as e:
         raise OidcError('token_exchange_failed', '%s: %s' % (url, e)) from e
 
@@ -207,7 +245,7 @@ def _validate_metadata(provider, metadata):
     return metadata
 
 
-async def get_provider_metadata(provider, force=False):
+async def get_provider_metadata(provider, force=False, egress_subject='anon'):
     '''获取并缓存 OIDC 发现文档 (进程内缓存, TTL 见 METADATA_CACHE_TTL)。'''
     provider_id = provider['id']
     if not force:
@@ -225,8 +263,12 @@ async def get_provider_metadata(provider, force=False):
             raise OidcError('provider_not_found', 'provider %s has no issuer' % provider_id)
         url = issuer + '/.well-known/openid-configuration'
         try:
-            metadata = await _http_get_json(url)
+            metadata = await _http_get_json(url, egress_subject=egress_subject)
         except OidcError as e:
+            if e.code == 'egress_denied':
+                # 出站策略拒绝不是"连接发现失败", 保留原 code 以免被下面的
+                # discovery_failed 吞掉 (两者的用户含义与处置方式都不同)
+                raise
             raise OidcError('discovery_failed', 'discovery of %s failed: %s' % (provider_id, e.message)) from e
         _validate_metadata(provider, metadata)
         _cache_put(_metadata_cache, provider_id, metadata)
@@ -236,7 +278,8 @@ async def get_provider_metadata(provider, force=False):
 # ===================== JWKS =====================
 
 
-async def _get_jwks(metadata, force=False):
+async def _get_jwks(metadata, force=False, egress_subject='anon'):
+    # jwks_uri 同样来自发现文档 (IdP 侧可控), 是另一个 SSRF 面, 故一并纳入出站判定
     jwks_uri = metadata['jwks_uri']
     if not force:
         cached = _cache_get(_jwks_cache, jwks_uri, JWKS_CACHE_TTL)
@@ -248,7 +291,7 @@ async def _get_jwks(metadata, force=False):
             cached = _cache_get(_jwks_cache, jwks_uri, JWKS_CACHE_TTL)
             if cached is not None:
                 return cached
-        jwks = await _http_get_json(jwks_uri)
+        jwks = await _http_get_json(jwks_uri, egress_subject=egress_subject)
         if not isinstance(jwks.get('keys'), list) or not jwks['keys']:
             raise OidcError('invalid_id_token', 'jwks_uri returned no keys')
         _cache_put(_jwks_cache, jwks_uri, jwks)
@@ -289,7 +332,8 @@ def build_authorize_url(provider, metadata, state, nonce, redirect_uri, code_cha
 # ===================== 授权码换 token =====================
 
 
-async def exchange_code(provider, metadata, code, redirect_uri, code_verifier):
+async def exchange_code(provider, metadata, code, redirect_uri, code_verifier,
+                        egress_subject='anon'):
     '''用授权码换取 token, 返回 token 响应 dict。'''
     if not code:
         raise OidcError('invalid_request', 'authorization code is empty')
@@ -314,9 +358,14 @@ async def exchange_code(provider, metadata, code, redirect_uri, code_verifier):
         auth = aiohttp.BasicAuth(provider['client_id'], provider['client_secret'])
         data.pop('client_id', None)
         data.pop('client_secret', None)
-        return await _http_post_form_json(metadata['token_endpoint'], data, auth=auth)
+        return await _http_post_form_json(
+            metadata['token_endpoint'], data, auth=auth,
+            egress_subject=egress_subject,
+        )
 
-    return await _http_post_form_json(metadata['token_endpoint'], data)
+    return await _http_post_form_json(
+        metadata['token_endpoint'], data, egress_subject=egress_subject,
+    )
 
 
 # ===================== id_token 校验 =====================
@@ -333,7 +382,32 @@ def _resolve_algorithms(provider, metadata):
     return allowlist
 
 
-async def verify_id_token(provider, metadata, id_token, jwks, nonce, access_token=None):
+def _read_unverified_header(id_token):
+    '''只读 id_token 的 JOSE header 取 alg / kid, 不据此做任何信任判断。
+
+    joserfc 没有 python-jose 的 get_unverified_header: 它的 jwt.decode 必须带 key,
+    jws.deserialize_compact 也返回验签结果而非单纯的 header。而"先读 alg 过白名单、
+    再据 kid 选钥"这一步绕不开读 header。这里只是解 JSON, 不涉及任何密码学;
+    alg 仍须过 _resolve_algorithms 的白名单, 并由 joserfc_jwt.decode 的 algorithms
+    参数再校验一次 (两层闸门)。
+    '''
+    segments = id_token.split('.')
+    if len(segments) != 3:
+        raise OidcError('invalid_id_token',
+                        'id_token is not a compact JWS (expected 3 segments)')
+    raw = segments[0]
+    try:
+        header = json.loads(base64.urlsafe_b64decode(raw + '=' * (-len(raw) % 4)))
+    except (ValueError, TypeError) as e:
+        raise OidcError('invalid_id_token',
+                        'unparsable id_token header: %s' % e) from e
+    if not isinstance(header, dict):
+        raise OidcError('invalid_id_token', 'id_token header is not a JSON object')
+    return header
+
+
+async def verify_id_token(provider, metadata, id_token, jwks, nonce,
+                          access_token=None, egress_subject='anon'):
     '''
     校验 id_token 并返回 claims。
 
@@ -344,10 +418,7 @@ async def verify_id_token(provider, metadata, id_token, jwks, nonce, access_toke
     if not isinstance(id_token, str) or not id_token:
         raise OidcError('invalid_id_token', 'missing id_token')
 
-    try:
-        header = jose_jwt.get_unverified_header(id_token)
-    except JOSEError as e:
-        raise OidcError('invalid_id_token', 'unparsable id_token header: %s' % e) from e
+    header = _read_unverified_header(id_token)
 
     alg = header.get('alg')
     kid = header.get('kid')
@@ -358,10 +429,12 @@ async def verify_id_token(provider, metadata, id_token, jwks, nonce, access_toke
     if jwks is not None:
         jwks_sets = [jwks]
     else:
-        jwks_sets = [await _get_jwks(metadata)]
+        jwks_sets = [await _get_jwks(metadata, egress_subject=egress_subject)]
         if _select_key(jwks_sets[0], kid) is None:
             # 未知 kid: 强制刷新一次
-            jwks_sets.append(await _get_jwks(metadata, force=True))
+            jwks_sets.append(
+                await _get_jwks(metadata, force=True, egress_subject=egress_subject)
+            )
 
     key_data = None
     for jwks_set in jwks_sets:
@@ -371,49 +444,87 @@ async def verify_id_token(provider, metadata, id_token, jwks, nonce, access_toke
     if key_data is None:
         raise OidcError('invalid_id_token', 'no matching JWKS key for kid')
 
+    # 选钥: 由 joserfc 从原始 JWK 字典构造 key 对象。JWK 字典缺 kty 或整组都无法
+    # 识别时 import_key_set 抛 MissingKeyError (它是 JoseError 分支), 故一并捕获。
     try:
-        key = jose_jwk.construct(key_data, alg)
-    except JOSEError as e:
+        key = KeySet.import_key_set({'keys': [key_data]}).keys[0]
+    except JoseError as e:
         raise OidcError('invalid_id_token', 'cannot construct JWKS key: %s' % e) from e
 
-    options = {
-        'require_exp': True,
-        'require_iat': False,
-        'require_nbf': False,
-        # 允许 60s 时钟偏差: python-jose 的 leeway 只能通过 options 传入
-        # (jose/jwt.py `leeway = options.get("leeway", 0)`), 写成
-        # decode(..., leeway=60) 关键字参数会被忽略。仅作用于 exp/nbf。
-        'leeway': 60,
-        'verify_aud': True,
-        'verify_iat': True,
-        'verify_exp': True,
-        'verify_nbf': True,
-        'verify_iss': True,
-        'verify_at_hash': True,
-    }
+    # 验签: algorithms=allowlist 是第二层算法闸门 (第一层是上面的白名单预检),
+    # 且它在验签之前生效。joserfc 不做 leeway, exp/nbf/iat 的时间窗由下面自己判定。
     try:
-        claims = jose_jwt.decode(
-            id_token,
-            key,
-            algorithms=allowlist,
-            options=options,
-            audience=provider['client_id'],
-            issuer=(provider.get('issuer') or '').rstrip('/'),
-            access_token=access_token,
-        )
-    except JOSEError as e:
+        rc = joserfc_jwt.decode(id_token, key, algorithms=allowlist)
+    except JoseError as e:
         raise OidcError('invalid_id_token', 'id_token verification failed: %s' % e) from e
+    claims = rc.claims
 
-    # nonce: 恒定时间比较
-    token_nonce = claims.get('nonce')
-    if not isinstance(token_nonce, str) or not secrets.compare_digest(token_nonce, nonce or ''):
-        raise OidcError('nonce_mismatch', 'nonce does not match')
+    # ---- claims 校验 ----
+    # 全部保留本模块自己的语义, 不整体交给 authlib 的 IDToken.validate: 它不校验
+    # 单值 aud 的值 (只查 aud 存在), 且把 iat 列为必需 claim (我们 require_iat 为
+    # False), 两处都会造成与迁移前不同的行为。
+
+    issuer = (provider.get('issuer') or '').rstrip('/')
+    got_iss = claims.get('iss')
+    if not isinstance(got_iss, str) or got_iss.rstrip('/') != issuer:
+        raise OidcError('invalid_id_token', 'issuer mismatch')
+
+    aud = claims.get('aud')
+    auds = aud if isinstance(aud, list) else [aud]
+    if not any(isinstance(a, str) and a == provider['client_id'] for a in auds):
+        raise OidcError('invalid_id_token', 'audience mismatch')
 
     # aud 多值时必须校验 azp == client_id
-    aud = claims.get('aud')
     if isinstance(aud, list) and len(aud) > 1:
         if claims.get('azp') != provider['client_id']:
             raise OidcError('invalid_id_token', 'azp does not match client_id')
+
+    now = time.time()
+    # exp 必填; isinstance(True, int) 为真, 故显式排除 bool
+    exp = claims.get('exp')
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        raise OidcError('invalid_id_token', 'exp is missing or not a number')
+    # 判据: 严格小于 now - leeway 才算过期, 相等时放行
+    if exp < (now - ID_TOKEN_LEEWAY):
+        raise OidcError('invalid_id_token', 'token expired')
+    # nbf / iat: 缺失不拒 (require_nbf / require_iat 均为 False)
+    for field in ('nbf', 'iat'):
+        value = claims.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise OidcError('invalid_id_token', '%s is not a number' % field)
+        if value > (now + ID_TOKEN_LEEWAY):
+            raise OidcError('invalid_id_token',
+                            '%s is issued in the future' % field)
+
+    # nonce: 恒定时间比较。用 bytes 而非 str —— secrets.compare_digest 对含非 ASCII
+    # 字符的 str 会抛 TypeError: comparing strings with non-ASCII characters is not
+    # supported, 而 nonce claim 来自 id_token 的 JSON, 完全可以是非 ASCII; 那样会把
+    # 一次本应干净的 nonce_mismatch 变成未捕获异常 (HTTP 500)。
+    token_nonce = claims.get('nonce')
+    if not isinstance(token_nonce, str) or not secrets.compare_digest(
+            token_nonce.encode('utf-8'), (nonce or '').encode('utf-8')):
+        raise OidcError('nonce_mismatch', 'nonce does not match')
+
+    # at_hash: 哈希口径借 authlib 的 create_half_hash (左半摘要 + base64url 去填充),
+    # 我们只写常量时间比较。触发条件与迁移前一致: token 带 at_hash 且调用方传了
+    # access_token 才校验, 避免对不发 at_hash 的 IdP 造成行为变更。
+    at_hash = claims.get('at_hash')
+    if at_hash:
+        if access_token is None:
+            raise OidcError('invalid_id_token',
+                            'at_hash present but no access_token to verify against')
+        if not isinstance(at_hash, str):
+            raise OidcError('invalid_id_token', 'at_hash is not a string')
+        half = create_half_hash(access_token, alg)
+        if half is None:
+            # create_half_hash 对无法映射到 hashlib 的 alg 返回 None —— fail-safe 拒,
+            # 不能当成"无 at_hash 就跳过"
+            raise OidcError('invalid_id_token',
+                            'cannot verify at_hash for alg %s' % alg)
+        if not hmac.compare_digest(half, at_hash.encode('utf-8')):
+            raise OidcError('invalid_id_token', 'at_hash mismatch')
 
     sub = claims.get('sub')
     if not isinstance(sub, str) or not sub:

@@ -21,7 +21,8 @@ import urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import kc  # noqa: E402
-from jose import jwt as jose_jwt  # noqa: E402
+from joserfc import jwt as joserfc_jwt  # noqa: E402
+from joserfc.jwk import RSAKey  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EVIDENCE_DIR = os.environ.get(
@@ -111,14 +112,25 @@ def main():
     assert tok_b.status_code == 200, (tok_b.status_code, tok_b.text[:500])
 
     # ---- verify the id_token against the real JWKS -------------------------
+    # 换库后（python-jose → joserfc）joserfc 只验签名、不校验 claims：
+    # audience 与 at_hash 在这里手动补验，口径与产品代码 libs/oidc.py 一致。
     jwks = s.get(meta["jwks_uri"]).json()
-    header = jose_jwt.get_unverified_header(tokens["id_token"])
+    raw_header = tokens["id_token"].split(".")[0]
+    header = json.loads(
+        base64.urlsafe_b64decode(raw_header + "=" * (-len(raw_header) % 4)))
     key = next((k for k in jwks["keys"] if k.get("kid") == header.get("kid")), None)
     assert key, f"kid {header.get('kid')} not in JWKS"
-    claims = jose_jwt.decode(
-        tokens["id_token"], key, algorithms=["RS256"], audience=kc.CLIENT_ID,
-        issuer=meta["issuer"], access_token=tokens.get("access_token"),
-    )
+    rc = joserfc_jwt.decode(
+        tokens["id_token"], RSAKey.import_key(key), algorithms=["RS256"])
+    claims = rc.claims
+    aud = claims.get("aud")
+    assert aud == kc.CLIENT_ID or (
+        isinstance(aud, list) and kc.CLIENT_ID in aud), f"aud mismatch: {aud!r}"
+    if tokens.get("access_token") and claims.get("at_hash"):
+        digest = hashlib.sha256(tokens["access_token"].encode()).digest()
+        expected_at_hash = base64.urlsafe_b64encode(
+            digest[: len(digest) // 2]).rstrip(b"=").decode()
+        assert claims["at_hash"] == expected_at_hash, "at_hash mismatch"
     evidence["id_token"] = {
         "header": header,
         "claims": {k: claims.get(k) for k in

@@ -18,7 +18,7 @@ import umsgpack
 from tornado.web import authenticated
 
 import config
-from libs import oidc
+from libs import net_guard, oidc
 from libs.log import Log
 from web.handlers.base import BaseHandler, session_version
 
@@ -121,7 +121,10 @@ class OidcLoginHandler(_OidcBaseHandler):
         try:
             provider_conf = self.get_provider(provider)
             redirect_uri = self.redirect_uri(provider)
-            metadata = await oidc.get_provider_metadata(provider_conf)
+            metadata = await oidc.get_provider_metadata(
+                provider_conf,
+                egress_subject=net_guard.subject_of(self.current_user),
+            )
         except oidc.OidcError as e:
             logger_web_oidc.warning('OIDC login 失败 (provider=%s): %s', provider, e)
             return self.redirect('/login?oidc_error=%s' % e.code)
@@ -157,7 +160,10 @@ class OidcBindHandler(_OidcBaseHandler):
         try:
             provider_conf = self.get_provider(provider)
             redirect_uri = self.redirect_uri(provider)
-            metadata = await oidc.get_provider_metadata(provider_conf)
+            metadata = await oidc.get_provider_metadata(
+                provider_conf,
+                egress_subject=net_guard.subject_of(self.current_user),
+            )
         except oidc.OidcError as e:
             logger_web_oidc.warning('OIDC bind 失败 (provider=%s): %s', provider, e)
             return self.redirect('/oidc/manage?oidc_error=%s' % e.code)
@@ -211,10 +217,16 @@ class OidcCallbackHandler(_OidcBaseHandler):
 
             code = self.get_argument('code', '')
             redirect_uri = self.redirect_uri(provider)
-            metadata = await oidc.get_provider_metadata(provider_conf)
+            # 回调时用户尚未登录, subject_of 给出 'anon' (最严档): 流程身份由签名
+            # flow Cookie 承载, 不是登录态, 不应据此放宽出站策略
+            egress_subject = net_guard.subject_of(self.current_user)
+            metadata = await oidc.get_provider_metadata(
+                provider_conf, egress_subject=egress_subject
+            )
 
             token = await oidc.exchange_code(
-                provider_conf, metadata, code, redirect_uri, flow['code_verifier']
+                provider_conf, metadata, code, redirect_uri, flow['code_verifier'],
+                egress_subject=egress_subject,
             )
             claims = await oidc.verify_id_token(
                 provider_conf,
@@ -223,6 +235,7 @@ class OidcCallbackHandler(_OidcBaseHandler):
                 None,
                 flow['nonce'],
                 access_token=token.get('access_token'),
+                egress_subject=egress_subject,
             )
             subject = claims['sub']
             email = claims.get('email')

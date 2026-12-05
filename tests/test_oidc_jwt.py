@@ -143,10 +143,11 @@ class IdTokenTestBase(unittest.TestCase):
     def test_expired_token_is_rejected(self):
         """已过期远超 leeway(60s) 的 token 必须被拒。
 
-        注意偏移量取 360s 而非原来的 60s: 引入 `'leeway': 60` 后,
-        `exp == now - 60` 恰好落在容忍边界上(python-jose `if exp < (now - leeway)`
-        对相等取假), 那正是新用例 `test_boundary_exp_expired_59s_accepted_61s_rejected`
-        专门钉住的边界。本条只负责「明显过期必拒」, 故取远离边界的值。
+        注意偏移量取 360s 而非原来的 60s: 换库后 exp 由实现自行判定
+        (libs/oidc.py: `exp < now - ID_TOKEN_LEEWAY` 才算过期, 相等放行),
+        `exp == now - 60` 恰好落在容忍边界上, 那正是新用例
+        `test_boundary_exp_expired_59s_accepted_61s_rejected` 专门钉住的边界。
+        本条只负责「明显过期必拒」, 故取远离边界的值。
         """
         e = self.assert_rejected(claims(exp=int(time.time()) - 360))
         self.assertEqual(e.code, 'invalid_id_token')
@@ -173,8 +174,22 @@ class IdTokenTestBase(unittest.TestCase):
 
     def public_jwk_pem(self):
         """把 RSA 公钥还原成 PEM（攻击者用 JWKS 里的 n/e 即可自行拼出）。"""
-        from jose import jwk
-        return jwk.construct(dict(self.public_jwk), 'RS256').to_pem().decode('ascii')
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa as cesrsa
+
+        def _big_int(v):
+            return int.from_bytes(
+                base64.urlsafe_b64decode(v + '=' * (-len(v) % 4)), 'big')
+
+        pub = cesrsa.RSAPublicNumbers(
+            _big_int(self.public_jwk['e']),
+            _big_int(self.public_jwk['n']),
+        ).public_key()
+        return pub.public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode('ascii')
 
     def test_hs256_rejected_even_if_discovery_advertises_it(self):
         """发现文档谎报支持 HS256 时，白名单取交集后仍必须拒绝。"""
@@ -187,13 +202,12 @@ class IdTokenTestBase(unittest.TestCase):
         """**白名单的隔离用例**：JWKS 里就有一把对称 `oct` 密钥、发现文档也宣称 HS256。
 
         这条之所以必要：上面那条用 RSA 公钥当 HMAC secret 的混淆用例，即使白名单被
-        放宽到包含 HS256，也会因为 python-jose 拒绝用 RSA JWK 构造 HMAC 密钥
-        （`Incorrect key type. Expected: 'oct', Received: RSA`）而仍然失败——
-        也就是说它无法区分「白名单在拦」和「jose 在拦」。这里给一把类型正确的
-        `oct` 密钥，jose 会愉快地验签成功，于是**只有白名单能拦下它**。
+        放宽到包含 HS256，也会因为库的密钥类型检查（RSA 公钥不能充当 HMAC secret）
+        而仍然失败——也就是说它无法区分「白名单在拦」和「库的密钥类型检查在拦」。
+        这里给一把类型正确的 `oct` 密钥，库会愉快地验签成功，于是**只有白名单能拦下它**。
         实测：把 HS256 塞进 SUPPORTED_ID_TOKEN_ALGS 后，本用例与
         `test_allowlist_never_contains_hs_or_none` 共 2 条变红；其中本用例是
-        **唯一**能证明「拦截确实来自白名单、而非 jose 的密钥类型检查」的那条
+        **唯一**能证明「拦截确实来自白名单、而非库的密钥类型检查」的那条
         （策略断言只读常量集合，不经过任何 token 验证路径）。
         """
         import hashlib
@@ -228,7 +242,7 @@ class IdTokenTestBase(unittest.TestCase):
         self.assertEqual(e.code, 'invalid_id_token')
 
     def test_alg_none_is_rejected(self):
-        """alg=none 的无签名 token（python-jose 拒签，只能手搓）。"""
+        """alg=none 的无签名 token（任何合规库都不会签发，只能手搓）。"""
         e = self.assert_rejected(token=unsigned_token(claims(), 'test-kid-1'))
         self.assertEqual(e.code, 'invalid_id_token')
 
@@ -240,27 +254,31 @@ class IdTokenTestBase(unittest.TestCase):
         self.assertEqual(e.code, 'invalid_id_token')
 
     def test_allowlist_never_contains_hs_or_none(self):
-        """**策略断言**：白名单常量必须恰好是契约 §4.4（修正后）的 6 个算法。
+        """**策略断言**：白名单常量必须恰好是契约 §4.4（换库后）的 9 个算法。
 
-        这条是直接钉住契约声明，而不是靠某个 token 的行为间接推断；即使 jose
+        这条是直接钉住契约声明，而不是靠某个 token 的行为间接推断；即使库
         因别的原因（如密钥类型不符）恰好也拦住了，这里仍会独立报警。
 
-        §4.4 修正后移除了 PS256/PS384/PS512：python-jose 3.5.0 的
-        `ALGORITHMS.SUPPORTED` 不含任何 PS*（`jws` 预检直接抛
-        `JWSError: Algorithm PS256 not supported`），原宣称属过度承诺。
-        下面的 PS* 子断言把「不得重新宣称 PS*」单独钉住——即便有人日后把
-        白名单整体改回 9 元，也会在这里先炸。
+        换库（python-jose → joserfc）后 PS* 恢复的原因：旧 §4.4 修正移除 PS* 是因为
+        python-jose 3.5.0 的 `ALGORITHMS.SUPPORTED` 不含任何 PS*（`jws` 预检直接抛
+        `JWSError: Algorithm PS256 not supported`），宣称支持属过度承诺。joserfc 的
+        默认注册表含全部 RS*/ES*/PS*，PS256/384/512 已在本地实测签发+验签通过，
+        移除理由不再成立；且 Keycloak discovery 默认宣称 PS*，白名单不含 PS* 会让
+        「realm 改用 PS256 签名」这种纯 IdP 侧配置登录失败。
+
+        none 与 HS* 仍显式排除：joserfc 默认注册表里也有这两个家族，白名单必须由
+        我们掌控而不是靠库的默认值（HS* + 拿公钥当 HMAC secret 即经典算法混淆）。
         """
         allowlist = set(self.oidc.SUPPORTED_ID_TOKEN_ALGS)
         self.assertNotIn('none', allowlist)
         self.assertEqual([a for a in allowlist if a.startswith('HS')], [],
                          'HMAC 算法绝不能进入 id_token 白名单（算法混淆）')
-        self.assertEqual([a for a in allowlist if a.startswith('PS')], [],
-                         'python-jose 3.5.0 的 ALGORITHMS.SUPPORTED 不含 PS*，不得列入白名单')
         self.assertEqual(
             allowlist,
-            {'RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'ES512'},
-            '白名单必须与契约 §4.4（修正后：移除 PS*）完全一致',
+            {'RS256', 'RS384', 'RS512',
+             'ES256', 'ES384', 'ES512',
+             'PS256', 'PS384', 'PS512'},
+            '白名单必须与契约 §4.4（换库后：RS*/ES*/PS* 共 9 元）完全一致',
         )
 
     def test_unknown_kid_is_rejected(self):
@@ -337,14 +355,24 @@ class IdTokenTestBase(unittest.TestCase):
 
     def test_jwks_none_falls_back_to_network_and_fails_closed(self):
         """jwks=None 时实现会去 jwks_uri 取 —— 夹具把该地址指向必然拒绝连接的端口，
-        所以必须快速失败成 OidcError，而不是挂住或静默放行。"""
+        所以必须快速失败成 OidcError，而不是挂住或静默放行。
+
+        失败可能发生在两层，都算 fail-closed、都可接受：
+        - egress_denied: 框架出站策略 (libs/net_guard) 在联网前就按解析后的 IP 拒绝了
+          127.0.0.1 (默认 QD_EGRESS_ALLOW_PRIVATE_FOR=admin，anon 主体不放宽)；
+        - invalid_response: 策略处于 log 模式 (只记录不拦截) 时才会真去连端口 1 并失败。
+        断言只排除"挂住"与"静默放行"，不锁定具体是哪一层拦下的。
+        """
         import asyncio
         with self.assertRaises(self.oidc.OidcError) as ctx:
             asyncio.run(self.oidc.verify_id_token(
                 self.provider, self.metadata,
                 sign(self.private_pem, claims(), 'test-kid-1'),
                 None, NONCE))
-        self.assertIn(ctx.exception.code, ('invalid_id_token', 'invalid_response'))
+        self.assertIn(
+            ctx.exception.code,
+            ('invalid_id_token', 'invalid_response', 'egress_denied'),
+        )
 
     def test_empty_jwks_key_set_is_rejected(self):
         e = self.assert_rejected(jwks={'keys': []})
@@ -359,14 +387,11 @@ class IdTokenTestBase(unittest.TestCase):
 
 
 class LeewayTest(unittest.TestCase):
-    """时钟偏差容忍窗口（契约 §4.4 / 评论行内 libs/oidc.py:379）。
+    """时钟偏差容忍窗口（契约 §4.4 / libs/oidc.py 的 ID_TOKEN_LEEWAY=60）。
 
-    python-jose 的 `leeway` **只能**通过 `options` 传入
-    （`jose/jwt.py` 里 `leeway = options.get("leeway", 0)`），写成
-    `decode(..., leeway=60)` 关键字参数会被直接忽略——实现里已在
-    `options` 字典内声明 `'leeway': 60`。它只作用于 `exp`
-    （`if exp < (now - leeway)`）与 `nbf`（`if nbf > (now + leeway)`），
-    `_validate_iat` 只检查 iat 是整数。
+    换库（python-jose → joserfc）后 leeway 不再委托给库：joserfc 只验签名，
+    不校验 exp/nbf/iat。时间窗由 libs/oidc.py 自行判定——`exp < now - 60`
+    才算过期（相等放行），`nbf/iat > now + 60` 则拒（缺失不拒）。
 
     本类全部驱动**真实的** `libs.oidc.verify_id_token`，不 mock 校验逻辑。
     """
