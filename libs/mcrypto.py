@@ -100,9 +100,11 @@ DIGITS = '0123456789'
 DEFAULT_PASSWORD_CHARS = to_text(ASCII_LETTERS + DIGITS + ".,:-_", errors='strict')  # characters included in auto-generated passwords
 PASSLIB_E = CRYPT_E = None
 HAS_CRYPT = PASSLIB_AVAILABLE = False
+MissingBackendError = None
 try:
     import passlib  # type: ignore
     import passlib.hash  # type: ignore
+    from passlib.exc import MissingBackendError  # type: ignore
     from passlib.utils.handlers import HasRawSalt  # type: ignore
     from passlib.utils.handlers import PrefixWrapper
     try:
