@@ -39,7 +39,7 @@ from tornado import httpclient
 import config
 from libs.convert import to_bytes, to_native, to_text
 from libs.log import Log
-from libs.mcrypto import aes_decrypt, aes_encrypt, passlib_or_crypt
+from libs.mcrypto import MissingBackendError, aes_decrypt, aes_encrypt, passlib_or_crypt
 
 try:
     from hashlib import md5 as _md5  # pylint: disable=ungrouped-imports
@@ -806,7 +806,12 @@ def get_encrypted_password(password, hashtype='sha512', salt=None, salt_size=Non
     }
 
     hashtype = passlib_mapping.get(hashtype, hashtype)
-    return passlib_or_crypt(password, hashtype, salt=salt, salt_size=salt_size, rounds=rounds, ident=ident)
+    try:
+        return passlib_or_crypt(password, hashtype, salt=salt, salt_size=salt_size, rounds=rounds, ident=ident)
+    except Exception as e:
+        if MissingBackendError is None or not isinstance(e, MissingBackendError):
+            raise
+        raise ValueError(f"password_hash: 当前环境不支持 {hashtype}，请改用 sha256 或 sha512") from e
 
 
 def to_uuid(value, namespace=uuid.NAMESPACE_URL):
