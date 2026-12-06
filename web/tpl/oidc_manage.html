@@ -82,8 +82,13 @@
             {# 解绑会改变账号登录凭据, 必须携带 CSRF token。
                这里用真正的 <form> 而不是 utils.apost() 宏 (它提交的原生表单
                不带 _xsrf), token 由 base.render_string 注入的 xsrf_form_html() 下发。 #}
+            {# 提示文案走 data-confirm (纯 HTML 属性上下文), 不在 onsubmit 里内联插值:
+               provider 的 name 由管理员配置, 但插入 JS 字符串字面量时 autoescape 只转
+               实体、不解引号与换行, 形如 x'+(expr)+' 的 name 会在确认框参数里执行。
+               HTML 属性值由 autoescape 正确处理, JS 侧只读 dataset 字符串。 #}
             <form method="POST" action="/oidc/{{ p.id }}/unbind" style="display:inline"
-              onsubmit="return confirm('确定要解绑 {{ p.name }} 吗？解绑后该身份将无法登录本站。')">
+              data-confirm="确定要解绑 {{ p.name }} 吗？解绑后该身份将无法登录本站。"
+              onsubmit="return confirm(this.dataset.confirm)">
               {# xsrf_form_html() 返回 HTML 字符串, 必须 |safe 关闭 autoescape,
                  否则会被转义成文本而不会成为真正的表单字段。 #}
               {{ xsrf_form_html() | safe }}
