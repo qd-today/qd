@@ -441,11 +441,19 @@ class LeewayTest(unittest.TestCase):
         e = self.assert_rejected(claims(exp=now + 300, iat=now, nbf=now + 120))
         self.assertEqual(e.code, 'invalid_id_token')
 
-    def test_boundary_exp_expired_59s_accepted_61s_rejected(self):
-        """边界对照：窗口内(59s)接受，窗口外(61s)拒绝——证明容忍是 60s 而非无限。"""
+    def test_boundary_exp_inside_window_accepted_outside_rejected(self):
+        """边界对照：窗口内接受、窗口外拒绝——证明容忍是 60s 而非无限。
+
+        取值刻意避开 ±1s 的临界点：本用例在 `now = int(time.time())` 处取样，
+        而产品侧在 `verify_id_token` 内部又取一次 `int(time.time())`。判据是
+        `exp < now2 - 60`，若 `exp = now - 59`，则只要 `now2 >= now + 2`
+        （机器负载高时跨两秒完全可能）就会被判过期而误红。这是测试的时钟取样
+        竞态，不是产品缺陷，故取 55s / 65s 留出 5s 余量，同时仍严格证明
+        「窗口内放行、窗口外拒绝」。
+        """
         now = int(time.time())
-        self.verify(claims(exp=now - 59, iat=now - 359))
-        self.assert_rejected(claims(exp=now - 61, iat=now - 361))
+        self.verify(claims(exp=now - 55, iat=now - 355))
+        self.assert_rejected(claims(exp=now - 65, iat=now - 365))
 
 
 if __name__ == '__main__':
