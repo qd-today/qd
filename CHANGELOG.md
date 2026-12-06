@@ -6,13 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [20261206] - 2026.12.06 更新
+
 ### Features
 
 1. Feature(request): 🚀 新增 `CURL_IMPERSONATE_TARGET`, ja3 / ja3-lite 系列镜像可显式启用浏览器 TLS 指纹伪装; 目标不可用时降级为不伪装并告警
 
+### Changed
+
+1. Change(depends): ⬆️ pycurl 基座升至 2.0.6 并在 `pyproject.toml` 显式声明 cryptography 依赖; Python 依赖升级 15 项
+
 ### Fixed
 
 1. Bugfix(startup): 🐛 `run.py` 在当前解释器缺依赖而服务目录的 `.venv` 可用时, 切换到 `.venv` 的解释器重新执行, 修复沿用旧环境变量的容器启动失败
+2. Bugfix(image): 🐛 arm/v6 按目标架构强制源码编译含扩展模块的依赖, 不再沿用 QEMU 默认 CPU 解析出的 armv7l 轮子, 修复 Raspberry Pi Zero W 上启动即段错误 (issue #646)
+3. Bugfix(password_hash): 🐛 about 页移除 Python 3.13 起不可用的 blowfish / ident 说明, 缺少 passlib 后端时给出可读提示而非裸 `MissingBackendError`
+4. Bugfix(task): 🐛 批量操作接口缺少 `taskids` 或 `func` 时返回失败页, 不再因异常分支引用未赋值的循环变量以 500 结束
+
+### Security
+
+1. Security(auth): 🔒 任务、模板与推送配置接口此前只校验登录状态, 现按对象归属校验, 仅本人或管理员可操作; 批量操作含非本人对象时整批回滚; 新增 `tests/test_ownership.py` 覆盖本人 / 他人 / 管理员 / 匿名四种身份
+2. Security(net): 🔒 模板执行按主体限定范围: 匿名仅可运行库中公开模板, `/har/test` 需登录, `/util/dddd/*` 不再由服务端下载图片; 新增统一出站策略, 按主体与解析后的 IP 判定目标并把连接锁定到已校验地址, 覆盖 pycurl / aiohttp / 代理通道, 云元数据地址对任何主体默认拒绝; 新增 `QD_EGRESS_*` 配置项与部署文档说明
 
 ## [20261108] - 2026.11.08 更新
 
