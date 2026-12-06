@@ -9,6 +9,11 @@ on:
     branches: [master]
     tags: ["*"]
   workflow_dispatch:
+  schedule:
+    # 每日 03:17 UTC（北京时间 11:17）。push 触发只覆盖「有提交的那天」，仓库静止期间
+    # CVE 库仍在更新，不重扫就看不出新披露的漏洞，所以补一条定时任务。
+    # 与另外三个镜像仓（27 / 37 / 47 分）错开，避免同时抢 runner。
+    - cron: '17 3 * * *'
 
 permissions:
   contents: read
