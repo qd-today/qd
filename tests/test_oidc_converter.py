@@ -113,6 +113,82 @@ class TestEnsureUserOidcTable(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
         self.assertIn('Unknown collation', str(ctx.exception.__cause__))
 
+    async def test_creates_indexes(self):
+        """三个单列索引必须建出来。
+
+        这里单独断言而不是靠 create_all 兜底：SQLAlchemy 1.4 的
+        SchemaGenerator 在 checkfirst 命中「表已存在」时**整表跳过**，连索引一起
+        跳过（实测表存在时 get_indexes 恒为空）。所以索引必须由本 helper 单独建，
+        否则先建表、后升级到带索引版本的部署永远拿不到索引。
+        """
+        await self.db_converter.ensure_user_oidc_table()
+        async with self.engine.begin() as conn:
+            rows = await conn.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='user_oidc'"
+            )
+            names = {r[0] for r in rows}
+        for expected in (
+            'ix_user_oidc_provider',
+            'ix_user_oidc_subject',
+            'ix_user_oidc_userid',
+        ):
+            self.assertIn(expected, names)
+
+    async def test_backfills_indexes_on_existing_table(self):
+        """表已存在（无索引）时，helper 仍要补齐索引。
+
+        模拟「先由旧版本建了表，再升级到带索引的版本」：先用裸 DDL 建一张没有
+        索引的表，再调用 helper。这正是不依赖 create_all 的原因。
+        """
+        async with self.engine.begin() as conn:
+            await conn.exec_driver_sql(
+                "CREATE TABLE user_oidc ("
+                " id INTEGER NOT NULL PRIMARY KEY,"
+                " userid INTEGER NOT NULL,"
+                " provider VARCHAR(64) NOT NULL,"
+                " subject VARCHAR(255) NOT NULL,"
+                " email VARCHAR(256),"
+                " ctime INTEGER NOT NULL,"
+                " mtime INTEGER NOT NULL,"
+                " CONSTRAINT uq_user_oidc_provider_subject UNIQUE (provider, subject))"
+            )
+        await self.db_converter.ensure_user_oidc_table()
+        async with self.engine.begin() as conn:
+            rows = await conn.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='user_oidc'"
+            )
+            names = {r[0] for r in rows}
+        self.assertIn('ix_user_oidc_subject', names)
+
+    async def test_repeated_calls_stay_idempotent_with_indexes(self):
+        """连跑三次不报错、不重复建索引（IF NOT EXISTS / 先查后建都要幂等）。"""
+        for _ in range(3):
+            await self.db_converter.ensure_user_oidc_table()
+        async with self.engine.begin() as conn:
+            rows = await conn.exec_driver_sql(
+                "SELECT name, COUNT(*) FROM sqlite_master "
+                "WHERE type='index' AND tbl_name='user_oidc' GROUP BY name"
+            )
+            counts = {r[0]: r[1] for r in rows}
+        self.assertEqual(counts.get('ix_user_oidc_subject'), 1)
+
+    async def test_index_failure_is_warning_not_fatal(self):
+        """索引建不出来只降级为 warning：正确性由内联唯一约束保证。
+
+        直接把 ``sqlalchemy.schema.CreateIndex`` 换成抛异常的实现（helper 在
+        ``_create`` 内部才 import 它，所以打补丁能生效），验证建表仍成功。
+        """
+        import sqlalchemy.schema as sa_schema
+        from unittest import mock
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError('simulated index failure')
+
+        with mock.patch.object(sa_schema, 'CreateIndex', _boom):
+            await self.db_converter.ensure_user_oidc_table()   # 不应抛
+
+        self.assertIn('user_oidc', await self._table_names())
+
     async def test_oidc_table_error_is_runtime_error(self):
         """OidcTableError 继承 RuntimeError，符合仓库既有异常风格。"""
         self.assertTrue(issubclass(self.db_converter.OidcTableError, RuntimeError))

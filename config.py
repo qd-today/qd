@@ -452,6 +452,31 @@ if "aes_key" not in globals():
 _OIDC_PROVIDER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _OIDC_DEFAULT_SCOPES = "openid profile email"
 
+# JSON 里写字符串 "false" 时, bool("false") 是 True —— 直接 bool() 会把"关"读成
+# "开", 而这恰好是安全相关的放行开关, 不能靠真值性。只认显式的真/假表示,
+# 其余(含拼错)一律按 False 处理, 即维持最严的默认策略。
+_OIDC_TRUE_STRINGS = {"1", "true", "yes", "on"}
+_OIDC_FALSE_STRINGS = {"0", "false", "no", "off", ""}
+
+
+def _oidc_bool(value):
+    '''把 provider 条目里的布尔开关规范化; 无法识别时返回 False。'''
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in _OIDC_TRUE_STRINGS:
+            return True
+        if text in _OIDC_FALSE_STRINGS:
+            return False
+        print(
+            "[QD] 警告: OIDC 开关取值 %r 无法识别, 按 False 处理" % (value,),
+            file=sys.stderr,
+        )
+    return False
+
 
 def _parse_oidc_providers(raw):
     '''校验并规范化 OIDC provider 配置, 非法条目跳过并告警。'''
@@ -518,6 +543,10 @@ def _parse_oidc_providers(raw):
         scopes = item.get("scopes") or _OIDC_DEFAULT_SCOPES
         icon = item.get("icon") or ""
         enabled = item.get("enabled", True)
+        # 内网 IdP 的定向放行开关。为 True 时, OIDC 出站只对**该 provider 的
+        # issuer 所在 host:port** 放行私网地址 (见 libs/oidc.py 的 egress_anchors),
+        # 而不是把全局白名单对整个 anon 主体放开。默认 False = 沿用全局策略。
+        egress_allow_private = _oidc_bool(item.get("egress_allow_private", False))
 
         providers.append(
             {
@@ -529,6 +558,7 @@ def _parse_oidc_providers(raw):
                 "scopes": scopes,
                 "icon": icon,
                 "enabled": bool(enabled),
+                "egress_allow_private": egress_allow_private,
             }
         )
         seen_ids.add(provider_id)

@@ -125,6 +125,30 @@ class TestOidcProviderConfig(unittest.TestCase):
         self.assertNotIn('client_id', exposed)
         self.assertNotIn('issuer', exposed)
 
+    def test_egress_allow_private_defaults_to_false(self):
+        """未显式配置时必须是 False —— 默认沿用全局出站策略，行为不变。"""
+        result = self.probe([_good()])
+        self.assertIs(result['oidc_providers'][0]['egress_allow_private'], False)
+
+    def test_egress_allow_private_true_is_carried(self):
+        result = self.probe([_good(egress_allow_private=True)])
+        self.assertIs(result['oidc_providers'][0]['egress_allow_private'], True)
+
+    def test_egress_allow_private_is_not_exposed_to_frontend(self):
+        """这是策略开关，不是展示字段；前端子集不得带出。"""
+        result = self.probe([_good(egress_allow_private=True)])
+        self.assertNotIn('egress_allow_private', result['enabled'][0])
+
+    def test_egress_allow_private_truthiness_is_normalized(self):
+        """JSON 里写字符串 "false" 时不能当成 True（bool('false') 是 True）。"""
+        for raw, expected in (('false', False), ('', False), (0, False),
+                              ('true', True), (1, True), (True, True)):
+            with self.subTest(raw=raw):
+                result = self.probe([_good(egress_allow_private=raw)])
+                self.assertIs(
+                    result['oidc_providers'][0]['egress_allow_private'], expected
+                )
+
     def test_secret_never_appears_in_probe_output(self):
         """前端子集里绝不能带出 secret 值。"""
         result = self.probe([_good()])

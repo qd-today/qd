@@ -341,12 +341,19 @@ class EgressGuard:  # pylint: disable=too-many-instance-attributes
         subject: str = "anon",
         method: str = "GET",
         proxy=None,
+        anchors: Sequence[tuple[str, int]] | None = None,
     ) -> Decision:
         """判定一次出站请求；被拒时抛 :class:`EgressDenied`。
 
         返回值中的 ``pinned`` 非空时，调用方必须把连接锁定到这些地址。
         ``proxy_dns=remote`` 表示目标域名由代理侧解析，此时 ``pinned`` 不能
         作为连接锁定依据，调用方须按代理端点 ``proxy_pinned`` 处理。
+
+        :param anchors: 定向放行锚点，形如 ``((host, port), ...)``。命中的目标
+            即使解析到私网/回环也放行，**但只对完全相同的 host:port 生效**，
+            且不覆盖云元数据地址、不作用于代理端点。用于"服务端静态配置的
+            固定上游落在内网"这一种情形（如自建 IdP），避免为此把白名单
+            整体对 ``all`` 放开。默认 ``None`` 表示无锚点、行为与原来一致。
         """
 
         subject = (subject or "anon").lower()
@@ -393,7 +400,8 @@ class EgressGuard:  # pylint: disable=too-many-instance-attributes
                 )
 
         # 3) 目标判定
-        decision = await self._check_target(url, scheme, host, port, subject)
+        anchored = self._anchored(host, port, anchors)
+        decision = await self._check_target(url, scheme, host, port, subject, anchored)
         if decision is None:
             return self._deny(url, subject, "目标不在允许范围")
         return replace(decision, **extras)
@@ -486,18 +494,37 @@ class EgressGuard:  # pylint: disable=too-many-instance-attributes
             return False
         return host in self.self_hosts
 
-    async def _check_target(self, url: str, scheme: str, host: str, port, subject: str):
+    async def _check_target(
+        self, url: str, scheme: str, host: str, port, subject: str, anchored: bool = False
+    ):
         """返回 Decision；不允许时返回 None（由调用方统一抛拒绝）。"""
 
         # 字面 IP 直接判定
         literal = _as_ip(host)
         if literal is not None:
-            return self._judge(url, [str(literal)], port, subject)
+            return self._judge(url, [str(literal)], port, subject, anchored)
 
         addrs = await self._resolve(host, port)
         if not addrs:
             return None
-        return self._judge(url, addrs, port, subject)
+        return self._judge(url, addrs, port, subject, anchored)
+
+    @staticmethod
+    def _anchored(host: str, port, anchors: Sequence[tuple[str, int]] | None) -> bool:
+        """目标是否命中定向放行锚点。
+
+        只做**完全相等**的 host:port 比较：锚点来自服务端静态配置，不含用户输入，
+        因此不需要再做规范化；反过来，正因为它不做网段/后缀匹配，才不能借锚点
+        去访问"同一网段里的其它服务"。
+        """
+
+        if not anchors or port is None:
+            return False
+        target = (host.lower(), int(port))
+        for anchor_host, anchor_port in anchors:
+            if (str(anchor_host).lower(), int(anchor_port)) == target:
+                return True
+        return False
 
     async def _resolve(self, host: str, port: int | None) -> list[str]:
         key = (host, port or 80)
@@ -535,11 +562,22 @@ class EgressGuard:  # pylint: disable=too-many-instance-attributes
         self._dns_cache[key] = tuple(out)
         return out
 
-    def _judge(self, url: str, addrs: Sequence[str], port, subject: str) -> Decision | None:
+    def _judge(
+        self,
+        url: str,
+        addrs: Sequence[str],
+        port,
+        subject: str,
+        anchored: bool = False,
+    ) -> Decision | None:
         """对一组已解析地址做判定；全部合规才算通过。
 
         规则：公网地址对任何主体放行；私网地址需白名单命中，或主体等级达到
         ``allow_private_for``；只要有一个地址不合规，整条请求拒绝（防多 A 记录绕过）。
+
+        ``anchored`` 为真表示目标命中了调用方给的定向放行锚点（见
+        :meth:`check` 的 ``anchors``），私网地址因此放行。锚点**不能**覆盖云
+        元数据：下面的元数据判定在锚点之前，且不看该参数。
         """
 
         # 元数据优先且不受白名单影响
@@ -560,7 +598,11 @@ class EgressGuard:  # pylint: disable=too-many-instance-attributes
         for ip in addrs:
             if is_public_ip(ip):
                 allowed.append(ip)
-            elif self._allowlisted(ip, port, subject) or self._private_allowed(subject):
+            elif (
+                anchored
+                or self._allowlisted(ip, port, subject)
+                or self._private_allowed(subject)
+            ):
                 allowed.append(ip)
             else:
                 return None

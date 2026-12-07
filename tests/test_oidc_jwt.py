@@ -13,7 +13,7 @@ import unittest
 # tests/ 不是包：直接跑单个模块时，本目录要自己进 sys.path 才能 import 支撑模块。
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from test_oidc_support import (CLIENT_ID, ISSUER, b64url, claims,  # noqa: E402
+from test_oidc_support import (CLIENT_ID, ISSUER, ROOT, b64url, claims,  # noqa: E402
                                hs256_confusion_token, jwks_doc, make_ec_key,
                                make_rsa_key, metadata, oidc_module, provider,
                                sign, unsigned_token)
@@ -458,3 +458,248 @@ class LeewayTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestEgressAnchors(unittest.TestCase):
+    """provider.egress_allow_private -> net_guard 的定向放行锚点。
+
+    判据三条（对应评审意见 1 的边界要求）：
+    1. 默认不产生锚点（None），行为与加开关之前完全一致；
+    2. 打开后只锚定 **issuer 的 host:port**；
+    3. 锚点来自 issuer，不来自发现文档 —— token_endpoint / jwks_uri 指向别处
+       不会被放行，所以被劫持的 IdP 无法借这个开关访问其它内网服务。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.oidc = oidc_module()
+
+    def test_default_provider_has_no_anchors(self):
+        self.assertIsNone(self.oidc.egress_anchors(provider()))
+
+    def test_flag_off_explicitly_has_no_anchors(self):
+        self.assertIsNone(
+            self.oidc.egress_anchors(provider(egress_allow_private=False))
+        )
+
+    def test_flag_on_anchors_issuer_host_and_port(self):
+        anchors = self.oidc.egress_anchors(
+            provider(egress_allow_private=True)
+        )
+        self.assertEqual(anchors, (('idp.example.test', 443),))
+
+    def test_explicit_port_is_preserved(self):
+        anchors = self.oidc.egress_anchors(provider(
+            issuer='http://keycloak:8080/realms/qd', egress_allow_private=True,
+        ))
+        self.assertEqual(anchors, (('keycloak', 8080),))
+
+    def test_host_is_lowercased(self):
+        anchors = self.oidc.egress_anchors(provider(
+            issuer='http://KeyCloak:8080/realms/qd', egress_allow_private=True,
+        ))
+        self.assertEqual(anchors, (('keycloak', 8080),))
+
+    def test_http_default_port_is_80(self):
+        anchors = self.oidc.egress_anchors(provider(
+            issuer='http://keycloak/realms/qd', egress_allow_private=True,
+        ))
+        self.assertEqual(anchors, (('keycloak', 80),))
+
+    def test_anchor_ignores_path(self):
+        # 只锚定 host:port，路径/query 不参与（同一 IdP 的端点可能不同路径）
+        anchors = self.oidc.egress_anchors(provider(
+            issuer='http://keycloak:8080/a/b?c=d', egress_allow_private=True,
+        ))
+        self.assertEqual(anchors, (('keycloak', 8080),))
+
+    def test_empty_issuer_yields_no_anchors(self):
+        # issuer 为空时不给锚点：宁可拒绝，也不要构造出 ('',port) 这种可匹配空 host 的条目
+        self.assertIsNone(
+            self.oidc.egress_anchors(provider(issuer='', egress_allow_private=True))
+        )
+
+    def test_unsupported_scheme_yields_no_anchors(self):
+        # 无 scheme 时无法推断端口，返回 None 而不是猜一个
+        self.assertIsNone(
+            self.oidc.egress_anchors(provider(
+                issuer='keycloak:8080/realms/qd', egress_allow_private=True,
+            ))
+        )
+
+    def test_metadata_and_jwks_use_issuer_anchor_not_their_own_host(self):
+        """发现文档里的 jwks_uri 指向别的主机时，锚点不匹配 -> 仍被拒。
+
+        这是"放行范围绑定 issuer"的实质检验：直接用 net_guard 复现这条判定，
+        不依赖网络。锚点是 issuer 主机，而目标 jwks 主机是另一台内网机。
+        """
+        from libs import net_guard
+
+        class _Resolver:
+            async def resolve(self, host, port, family=0):
+                import socket as _s
+                table = {
+                    'keycloak': '10.0.0.5',
+                    'internal-other': '10.0.0.6',
+                }
+                return [(_s.AF_INET, (table[host], port))]
+
+        guard = net_guard.EgressGuard(
+            resolver=_Resolver(), self_hosts=('localhost',), self_port=80,
+        )
+        anchors = self.oidc.egress_anchors(provider(
+            issuer='http://keycloak:8080/realms/qd', egress_allow_private=True,
+        ))
+        loop = __import__('asyncio').new_event_loop()
+        try:
+            # issuer 自身：放行
+            decision = loop.run_until_complete(guard.check(
+                'http://keycloak:8080/realms/qd/.well-known/openid-configuration',
+                subject='anon', anchors=anchors,
+            ))
+            self.assertEqual(decision.pinned, ('10.0.0.5',))
+            # jwks_uri 指向另一台内网主机：仍拒绝
+            with self.assertRaises(net_guard.EgressDenied):
+                loop.run_until_complete(guard.check(
+                    'http://internal-other:8080/jwks', subject='anon',
+                    anchors=anchors,
+                ))
+        finally:
+            loop.close()
+
+
+class TestMetadataTtl(unittest.TestCase):
+    """QD_OIDC_METADATA_TTL 的可配置性（评审意见 2 的运维陷阱）。"""
+
+    def _probe(self, value):
+        import subprocess
+        snippet = (
+            'import sys;'
+            'sys.path.insert(0, %r);'
+            'import libs.oidc as o;'
+            'print("__TTL__" + repr(o.METADATA_CACHE_TTL))'
+        ) % ROOT
+        env = dict(os.environ)
+        env.pop('QD_OIDC_METADATA_TTL', None)
+        if value is not None:
+            env['QD_OIDC_METADATA_TTL'] = value
+        proc = subprocess.run(
+            [sys.executable, '-c', snippet], cwd=ROOT, env=env,
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for line in proc.stdout.splitlines():
+            if line.startswith('__TTL__'):
+                return float(line[len('__TTL__'):])
+        self.fail('probe produced no TTL: %r' % proc.stdout)
+
+    def test_default_is_3600(self):
+        self.assertEqual(self._probe(None), 3600.0)
+
+    def test_env_overrides(self):
+        self.assertEqual(self._probe('60'), 60.0)
+
+    def test_zero_means_no_caching(self):
+        self.assertEqual(self._probe('0'), 0.0)
+
+    def test_invalid_falls_back_to_default(self):
+        for bad in ('abc', '-5', '  '):
+            with self.subTest(value=bad):
+                self.assertEqual(self._probe(bad), 3600.0)
+
+    def test_ttl_zero_disables_cache_hits(self):
+        """TTL=0 时 _cache_get 必须立即判定过期，不再返回旧发现文档。"""
+        oidc = oidc_module()
+        cache = {}
+        oidc._cache_put(cache, 'k', {'v': 1})
+        self.assertIsNone(oidc._cache_get(cache, 'k', 0))
+        self.assertEqual(oidc._cache_get(cache, 'k', 3600), {'v': 1})
+
+
+class TestEgressAnchorWiring(unittest.IsolatedAsyncioTestCase):
+    """锚点必须真的沿调用链传到 ``egress_http.check``。
+
+    上面那组用例只证明 ``egress_anchors()`` 算得对；如果没人把结果传给 check，
+    它们仍然全绿而功能是死的。这里把 ``egress_http.check`` 换成记录器、
+    ``session`` 换成立即抛错的桩，直接驱动真实的产品函数看 kwargs。
+    """
+
+    async def asyncSetUp(self):
+        from unittest import mock
+
+        from libs import egress_http
+
+        self.oidc = oidc_module()
+        self.calls = []
+
+        async def _record(url, **kwargs):
+            self.calls.append((url, kwargs))
+            # 判定"通过"，但随后 session 桩会抛，避免真发请求
+            return mock.Mock(pinned=(), internal=False, proxy_dns='', rewritten_url=None)
+
+        def _no_session(decision, **kwargs):
+            raise RuntimeError('stop before network')
+
+        self._patches = [
+            mock.patch.object(egress_http, 'check', _record),
+            mock.patch.object(egress_http, 'session', _no_session),
+        ]
+        for p in self._patches:
+            p.start()
+        self.oidc._metadata_cache.clear()
+        self.oidc._jwks_cache.clear()
+
+    async def asyncTearDown(self):
+        for p in self._patches:
+            p.stop()
+        self.oidc._metadata_cache.clear()
+        self.oidc._jwks_cache.clear()
+
+    async def _discovery(self, prov):
+        try:
+            await self.oidc.get_provider_metadata(prov, force=True)
+        except self.oidc.OidcError:
+            pass
+
+    async def test_metadata_fetch_passes_no_anchor_by_default(self):
+        await self._discovery(provider())
+        self.assertEqual(len(self.calls), 1)
+        self.assertIsNone(self.calls[0][1].get('anchors'))
+
+    async def test_metadata_fetch_passes_issuer_anchor_when_enabled(self):
+        await self._discovery(provider(egress_allow_private=True))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(
+            self.calls[0][1].get('anchors'), (('idp.example.test', 443),)
+        )
+
+    async def test_jwks_fetch_passes_anchor_when_enabled(self):
+        md = metadata()
+        try:
+            await self.oidc._get_jwks(
+                md, force=True,
+                anchors=self.oidc.egress_anchors(
+                    provider(egress_allow_private=True)
+                ),
+            )
+        except self.oidc.OidcError:
+            pass
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(
+            self.calls[0][1].get('anchors'), (('idp.example.test', 443),)
+        )
+
+    async def test_exchange_code_passes_anchor_when_enabled(self):
+        md = metadata()
+        try:
+            await self.oidc.exchange_code(
+                provider(egress_allow_private=True), md, 'a-code',
+                'https://qd.example.test/oidc/keycloak/callback', 'a-verifier',
+            )
+        except self.oidc.OidcError:
+            pass
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][1].get('method'), 'POST')
+        self.assertEqual(
+            self.calls[0][1].get('anchors'), (('idp.example.test', 443),)
+        )

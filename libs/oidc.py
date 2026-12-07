@@ -19,9 +19,10 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import aiohttp
 # 验签用 joserfc; at_hash 的哈希口径借 authlib 的 create_half_hash (左半摘要 +
@@ -57,8 +58,30 @@ SUPPORTED_ID_TOKEN_ALGS = frozenset(
 # 判据是「严格小于 now - leeway 才算过期」, 相等时放行。
 ID_TOKEN_LEEWAY = 60
 
-# 发现文档 / JWKS 缓存 TTL (秒)
-METADATA_CACHE_TTL = 3600
+# 发现文档 / JWKS 缓存 TTL (秒)。
+# 白名单 alg 取值依赖发现文档的 id_token_signing_alg_values_supported, 因此 IdP
+# 换了签名算法族后, 进程内旧缓存会让校验报 "disallowed id_token alg" 最长一个
+# TTL。可用 QD_OIDC_METADATA_TTL 覆盖 (设 0 表示不缓存, 每次登录都重新发现);
+# 非数字或负数按默认值处理, 不让一个笔误把缓存永久关掉。
+_DEFAULT_METADATA_CACHE_TTL = 3600
+
+
+def _env_ttl(name, default):
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger_oidc.warning('环境变量 %s 不是数字 (%r), 使用默认值 %ss', name, raw, default)
+        return default
+    if value < 0:
+        logger_oidc.warning('环境变量 %s 为负数 (%r), 使用默认值 %ss', name, raw, default)
+        return default
+    return value
+
+
+METADATA_CACHE_TTL = _env_ttl('QD_OIDC_METADATA_TTL', _DEFAULT_METADATA_CACHE_TTL)
 JWKS_CACHE_TTL = 3600
 
 DEFAULT_TIMEOUT = 15.0
@@ -142,7 +165,41 @@ def _get_lock(locks, key):
     return lock
 
 
-async def _http_get_json(url, egress_subject='anon'):
+def egress_anchors(provider):
+    '''
+    内网 IdP 的定向放行锚点, 供 libs.net_guard 的 ``anchors`` 参数使用。
+
+    provider 配 ``egress_allow_private: true`` 时返回 ``((issuer_host, issuer_port),)``,
+    否则返回 None —— 后者表示沿用全局出站策略, 行为与加这个开关之前完全一致。
+
+    只锚定 **issuer 的 host:port**: 发现文档里的 token_endpoint / jwks_uri 是 IdP
+    可控的, 它们若指向别的主机仍会被拒 (fail-closed)。这正是这条通道必须保住的
+    边界 —— 放行的是「管理员静态配置的那一个上游」, 而不是「任意私网」。因此它
+    不需要把全局白名单对 anon 主体放开 (那会连模板/任务里用户填的 URL 一起放行),
+    也没有引入任何"OIDC 专属信任层", 只是给既有守卫多传一个锚点。
+    '''
+    if not provider.get('egress_allow_private'):
+        return None
+    issuer = (provider.get('issuer') or '').rstrip('/')
+    try:
+        parts = urlsplit(issuer)
+    except ValueError:
+        return None
+    host = (parts.hostname or '').strip().lower()
+    if not host:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = {'http': 80, 'https': 443}.get((parts.scheme or '').lower())
+    if port is None:
+        return None
+    return ((host, int(port)),)
+
+
+async def _http_get_json(url, egress_subject='anon', anchors=None):
     '''
     GET 一个 JSON 文档, 失败抛 OidcError(invalid_response), 不泄漏上游正文。
 
@@ -156,7 +213,9 @@ async def _http_get_json(url, egress_subject='anon'):
     '''
     timeout = aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT)
     try:
-        decision = await egress_http.check(url, subject=egress_subject)
+        decision = await egress_http.check(
+            url, subject=egress_subject, anchors=anchors
+        )
         async with egress_http.session(decision, timeout=timeout) as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
@@ -183,7 +242,7 @@ async def _http_get_json(url, egress_subject='anon'):
     return data
 
 
-async def _http_post_form_json(url, data, auth=None, egress_subject='anon'):
+async def _http_post_form_json(url, data, auth=None, egress_subject='anon', anchors=None):
     '''
     POST application/x-www-form-urlencoded, 返回 JSON; 不泄漏上游正文。
 
@@ -195,7 +254,7 @@ async def _http_post_form_json(url, data, auth=None, egress_subject='anon'):
     timeout = aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT)
     try:
         decision = await egress_http.check(
-            url, subject=egress_subject, method='POST'
+            url, subject=egress_subject, method='POST', anchors=anchors
         )
         async with egress_http.session(decision, timeout=timeout) as session:
             async with session.post(url, data=data, auth=auth) as resp:
@@ -262,8 +321,11 @@ async def get_provider_metadata(provider, force=False, egress_subject='anon'):
         if not issuer:
             raise OidcError('provider_not_found', 'provider %s has no issuer' % provider_id)
         url = issuer + '/.well-known/openid-configuration'
+        anchors = egress_anchors(provider)
         try:
-            metadata = await _http_get_json(url, egress_subject=egress_subject)
+            metadata = await _http_get_json(
+                url, egress_subject=egress_subject, anchors=anchors
+            )
         except OidcError as e:
             if e.code == 'egress_denied':
                 # 出站策略拒绝不是"连接发现失败", 保留原 code 以免被下面的
@@ -278,7 +340,7 @@ async def get_provider_metadata(provider, force=False, egress_subject='anon'):
 # ===================== JWKS =====================
 
 
-async def _get_jwks(metadata, force=False, egress_subject='anon'):
+async def _get_jwks(metadata, force=False, egress_subject='anon', anchors=None):
     # jwks_uri 同样来自发现文档 (IdP 侧可控), 是另一个 SSRF 面, 故一并纳入出站判定
     jwks_uri = metadata['jwks_uri']
     if not force:
@@ -291,7 +353,9 @@ async def _get_jwks(metadata, force=False, egress_subject='anon'):
             cached = _cache_get(_jwks_cache, jwks_uri, JWKS_CACHE_TTL)
             if cached is not None:
                 return cached
-        jwks = await _http_get_json(jwks_uri, egress_subject=egress_subject)
+        jwks = await _http_get_json(
+            jwks_uri, egress_subject=egress_subject, anchors=anchors
+        )
         if not isinstance(jwks.get('keys'), list) or not jwks['keys']:
             raise OidcError('invalid_id_token', 'jwks_uri returned no keys')
         _cache_put(_jwks_cache, jwks_uri, jwks)
@@ -354,17 +418,22 @@ async def exchange_code(provider, metadata, code, redirect_uri, code_verifier,
         if 'client_secret_post' not in supported and 'client_secret_basic' in supported:
             use_basic = True
 
+    # token_endpoint 同样用 issuer 锚点: 同一 IdP 的 token 端点与发现文档
+    # 通常同源; 若 IdP 把 token_endpoint 指向别的主机, 锚点不匹配即被拒。
+    anchors = egress_anchors(provider)
+
     if use_basic:
         auth = aiohttp.BasicAuth(provider['client_id'], provider['client_secret'])
         data.pop('client_id', None)
         data.pop('client_secret', None)
         return await _http_post_form_json(
             metadata['token_endpoint'], data, auth=auth,
-            egress_subject=egress_subject,
+            egress_subject=egress_subject, anchors=anchors,
         )
 
     return await _http_post_form_json(
         metadata['token_endpoint'], data, egress_subject=egress_subject,
+        anchors=anchors,
     )
 
 
@@ -429,12 +498,14 @@ async def verify_id_token(provider, metadata, id_token, jwks, nonce,
     if jwks is not None:
         jwks_sets = [jwks]
     else:
-        jwks_sets = [await _get_jwks(metadata, egress_subject=egress_subject)]
+        anchors = egress_anchors(provider)
+        jwks_sets = [await _get_jwks(
+            metadata, egress_subject=egress_subject, anchors=anchors)]
         if _select_key(jwks_sets[0], kid) is None:
             # 未知 kid: 强制刷新一次
-            jwks_sets.append(
-                await _get_jwks(metadata, force=True, egress_subject=egress_subject)
-            )
+            jwks_sets.append(await _get_jwks(
+                metadata, force=True, egress_subject=egress_subject,
+                anchors=anchors))
 
     key_data = None
     for jwks_set in jwks_sets:

@@ -255,13 +255,19 @@ def provider_config(provider_id="keycloak", redirect_port=8791):
     global REDIRECT_URI
     if redirect_port != 8791:
         REDIRECT_URI = f"http://127.0.0.1:{redirect_port}/oidc/{provider_id}/callback"
-    return {
+    cfg = {
         "id": provider_id,
         "name": "Keycloak E2E",
         "issuer": f"{KC_BASE}/realms/{REALM}",
         "client_id": CLIENT_ID,
         "client_secret": CLIENT_SECRET,
     }
+    # 本地 Keycloak 跑在 127.0.0.1 上（回环），匿名主体默认被出站策略拒绝。
+    # 默认走新的 provider 级开关 egress_allow_private（只锚定 issuer 的
+    # host:port），可用 KC_USE_LEGACY_EGRESS=1 退回旧的全局旋钮做对照。
+    if os.environ.get("KC_USE_LEGACY_EGRESS") != "1":
+        cfg["egress_allow_private"] = True
+    return cfg
 
 
 def new_state():

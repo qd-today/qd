@@ -31,8 +31,26 @@ class OidcTableError(RuntimeError):
 async def ensure_user_oidc_table():
     """幂等创建 OIDC 账号绑定表; 失败时抛出 OidcTableError。
 
-    使用 SQLAlchemy metadata.create_all(checkfirst=True) 保证幂等, 同时兼容
-    MySQL 与 SQLite3 (不使用任何 MySQL 方言 DDL)。
+    并发首次启动的竞态（PR #643 第三轮评审第 3 条）：`create_all(checkfirst=True)`
+    生成的是不带 `IF NOT EXISTS` 的 `CREATE TABLE`，checkfirst 与真正的 CREATE
+    之间存在窗口——两个实例几乎同时走到这里时，后一个拿到「表已存在」，
+    随后被下面的 `raise OidcTableError` 终止启动。故建表改用
+    `CreateTable(..., if_not_exists=True)`，由数据库保证幂等，窗口消失。
+
+    索引不能用同样的写法一刀切，这一点实测确认过（不是推断）：
+    `CreateIndex(..., if_not_exists=True)` 在 **MariaDB 11.8 与 SQLite 上可用**，
+    在 **MySQL 8.0 上是语法错误（ERROR 1064）**，照搬会让 MySQL 部署每次启动
+    都失败。因此按方言能力分流：支持的方言用 `IF NOT EXISTS`，其余先查
+    `inspect` 再建，避免依赖错误码。
+
+    另一处与评审建议不同、同样有实测依据：**`create_all(checkfirst=True)` 不会
+    为已存在的表补建索引**（SQLAlchemy 1.4 的 SchemaGenerator 在 checkfirst 命中
+    时整表跳过，连索引一起跳过；实测表存在时索引数恒为 0）。所以索引必须
+    单独建，不能靠 create_all 兜底。
+
+    索引失败一律降级为 warning 而不 raise：唯一约束 `uq_user_oidc_provider_subject`
+    内联在 `CREATE TABLE` 里，表建好即具备正确性保证；三个单列索引只影响查询
+    性能，为它们拒绝启动得不偿失。
 
     字符集以模型声明为准: `UserOidc.__table__` 的 `__table_args__` 已声明
     `mysql_charset='utf8mb4'` (db/user_oidc.py), 编译出的 DDL 自带 `CHARSET=utf8mb4`。
@@ -42,18 +60,47 @@ async def ensure_user_oidc_table():
     表级字符集的唯一权威来源是模型上的 dialect option。若两者都需要变更,
     改模型而不是调用点, 以免出现两处声明不一致。
 
-    失败必须可见: 调用点 run.py:62 是 `loop.run_until_complete(run)`, 异常会
+    建表失败必须可见: 调用点 run.py:62 是 `loop.run_until_complete(run)`, 异常会
     直接从 `convert_new_type()` 冒泡、终止 start_server() (实测进程 exit 1,
     不会启动 HTTP 服务)。若不抛而只记日志, 服务会照常起来, 运行期 OIDC 请求
     才以 `1146 Table '...user_oidc' doesn't exist` 失败。
     """
+
+    def _create(sync_conn):
+        from sqlalchemy import inspect
+        from sqlalchemy.schema import CreateIndex, CreateTable
+
+        table = UserOidc.__table__
+        dialect = sync_conn.dialect
+        sync_conn.execute(CreateTable(table, if_not_exists=True))
+
+        # MySQL 8.0 不接受 CREATE INDEX IF NOT EXISTS；MariaDB 与 SQLite 接受。
+        index_if_not_exists = dialect.name == 'sqlite' or bool(
+            getattr(dialect, 'is_mariadb', False)
+        )
+        existing = set()
+        if not index_if_not_exists:
+            try:
+                existing = {
+                    idx['name'] for idx in inspect(sync_conn).get_indexes(table.name)
+                }
+            except Exception:  # noqa: BLE001 - 查不到就当都不存在, 交给下面的建表去撞
+                existing = set()
+        for index in table.indexes:
+            if index.name in existing:
+                continue
+            try:
+                sync_conn.execute(CreateIndex(index, if_not_exists=index_if_not_exists))
+            except Exception as e:  # noqa: BLE001 - 索引缺失只影响性能, 不阻断启动
+                logger_db_converter.warning(
+                    "创建 user_oidc 索引 %s 失败 (不影响正确性, 仅影响查询性能): %s",
+                    index.name,
+                    e,
+                )
+
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(
-                lambda sync_conn: UserOidc.metadata.create_all(
-                    sync_conn, tables=[UserOidc.__table__], checkfirst=True
-                )
-            )
+            await conn.run_sync(_create)
     except Exception as e:
         logger_db_converter.error(
             "创建 OIDC 绑定表 user_oidc 失败, OIDC 登录将不可用, 服务启动已中止: %s",

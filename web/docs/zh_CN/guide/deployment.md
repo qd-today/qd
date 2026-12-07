@@ -240,6 +240,24 @@ docker run --rm -it \
 
 模板中的 `api://` 指向本实例的 `/util/*`, 按内部通道处理, 不参与网络地址判定; 路径按归一化结果判定, 限制在该前缀内。
 
+### 内网 IdP(OIDC 专用)
+
+OIDC 的登录、回调与绑定固定以**匿名主体**发起(最严档), 因此部署在内网或回环地址的身份服务默认会被拒绝。**不要**用 `QD_EGRESS_ALLOW` + `QD_EGRESS_ALLOW_FOR=all` 绕过: 那会把这个地址对所有主体放开, 连模板/任务里用户自己填的 URL 也一并可达。
+
+正确做法是在该 provider 条目上加 `egress_allow_private: true`:
+
+```json
+[{"id":"keycloak","name":"Keycloak","issuer":"http://keycloak:8080/realms/qd",
+  "client_id":"qd","client_secret":"...","egress_allow_private":true}]
+```
+
+放行范围被钉死在 **issuer 自身的 host:port** 上 —— 也就是管理员静态配置的那一个上游。两条边界照旧成立:
+
+- 发现文档里的 `token_endpoint` / `jwks_uri` 由 IdP 侧控制。它们若指向别的主机, 锚点不匹配, 请求仍被拒绝 —— 被劫持的 IdP 无法把 OIDC 流量引向其它内网服务。
+- 云元数据地址依旧无条件拒绝, 连接钉住(`PinnedResolver`)不受影响。
+
+IdP 若可通过公网域名访问, 则无需任何额外配置。IdP 更换签名算法族(如 `RS256` → `PS256`)是另一件事, 见下方 `QD_OIDC_METADATA_TTL`。
+
 ### 排障
 
 - 拒绝以 `403` 返回, 日志记录 `出站拒绝 subject=... url=... reason=...`。
@@ -324,7 +342,8 @@ WS_MAX_MESSAGE_SIZE|No|10485760|WebSocket 单次接收最大消息大小, 默认
 WS_MAX_QUEUE_SIZE|No|100|WebSocket 最大消息队列大小, 默认为 100
 WS_MAX_CONNECTIONS_SUBSCRIBE|No|30|WebSocket 公共模板更新页面最大连接数, 默认为 30
 SUBSCRIBE_ACCELERATE_URL|No|jsdelivr_cdn|订阅加速方式或地址, 用于加速公共模板更新, 仅适用于 GitHub. <br>[详见配置](https://github.com/qd-today/qd/blob/master/config.py)...
-OIDC_PROVIDERS|否|""|OIDC 登录配置, 为 JSON 数组字符串, 可同时配置多个 provider (如 Keycloak); <br>每个元素必填 `id`(^[a-zA-Z0-9_-]{1,64}$)、`name`、`issuer`、`client_id`、`client_secret`, <br>选填 `scopes`(默认 openid profile email)、`icon`、`enabled`(默认 true); <br>非法条目会被跳过并在日志中告警, 不会导致启动失败; <br>也可在 local_config.py 中直接定义 `oidc_providers` 覆盖, <br>OIDC 的登录/回调/绑定均按上述出站策略访问身份服务: 公网站点 IdP 无需额外配置, <br>**若 IdP 部署在内网或回环地址 (如 compose 内自建 Keycloak), 这些请求以匿名主体发起, 默认会被拒绝** (登录页提示「服务器拒绝访问该身份提供方，请联系管理员。」), <br>需用 `QD_EGRESS_ALLOW=<IdP 的 IP>:<端口>` 配合 `QD_EGRESS_ALLOW_FOR=all` 放行, 见上文[出站访问策略](#出站访问策略); <br>[详见配置](https://github.com/qd-today/qd/blob/master/config.py)...
+OIDC_PROVIDERS|否|""|OIDC 登录配置, 为 JSON 数组字符串, 可同时配置多个 provider (如 Keycloak); <br>每个元素必填 `id`(^[a-zA-Z0-9_-]{1,64}$)、`name`、`issuer`、`client_id`、`client_secret`, <br>选填 `scopes`(默认 openid profile email)、`icon`、`enabled`(默认 true)、`egress_allow_private`(默认 false); <br>非法条目会被跳过并在日志中告警, 不会导致启动失败; <br>也可在 local_config.py 中直接定义 `oidc_providers` 覆盖, <br>OIDC 的登录/回调/绑定均按上述出站策略访问身份服务: 公网站点 IdP 无需额外配置, <br>**若 IdP 部署在内网或回环地址 (如 compose 内自建 Keycloak), 这些请求以匿名主体发起, 默认会被拒绝** (登录页提示「服务器拒绝访问该身份提供方，请联系管理员。」), <br>在该 provider 条目上设 `egress_allow_private: true` 即可放行, 放行范围被钉死在 issuer 自身的 host:port, 见上文[内网 IdP(OIDC 专用)](#内网-idpoidc-专用); <br>[详见配置](https://github.com/qd-today/qd/blob/master/config.py)...
+QD_OIDC_METADATA_TTL|否|3600|OIDC 发现文档的进程内缓存时长(秒); <br>设为 `0` 表示不缓存、每次登录都重新发现。<br>id_token 的签名算法白名单取自该文档, 故 IdP 侧更换签名算法族(如 `RS256` → `PS256`)后, 旧缓存会让校验报 `invalid_id_token: disallowed id_token alg`, 最长持续一个 TTL。<br>缩短 TTL、重启服务或设为 `0` 可立即生效; 非数字或负数按默认值处理
 
 > 详细信息请查阅[config.py](https://github.com/qd-today/qd/blob/master/config.py)
 
