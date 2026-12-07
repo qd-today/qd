@@ -59,7 +59,7 @@ on:
         required: false
 
 env:
-  ALPINE_VERSION: '3.24'
+  ALPINE_VERSION: '3.25'
   # 官方 alpine 无 loongarch64，这个架构改用第三方构建的同版本基座
   LOONG64_BASE: ghcr.io/loong64/alpine
   # digest 推送与 tag 写入共用这一道门禁：非发布 ref 不推任何东西，
