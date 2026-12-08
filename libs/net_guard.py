@@ -597,12 +597,26 @@ class EgressGuard:  # pylint: disable=too-many-instance-attributes
         raise EgressDenied(MSG_DENIED)
 
 
+def preferred_single(addrs: Sequence[str]) -> str:
+    """从已校验地址里挑一个"最可能连通"的地址，供只支持单地址的传输层使用。
+
+    优先 IPv4：IPv4 单栈主机上钉 IPv6 会立即不可达，而 IPv4 单栈是默认部署形态。
+    只有 IPv6 地址时才退回首个 IPv6。
+    """
+
+    for ip in addrs:
+        addr = _as_ip(ip)
+        if addr is not None and addr.version == 4:
+            return ip
+    return addrs[0] if addrs else ""
+
+
 def pinned_hostname_mapping(url: str, decision: Decision) -> dict[str, str] | None:
     """给 ``SimpleAsyncHTTPClient`` 的官方 ``hostname_mapping`` 生成条目。
 
     Tornado 内部用 ``OverrideResolver`` 把 host 钉到指定 IP，重试路径因此不会
-    再做一次 DNS 解析。一次映射只接受一个地址，多 A 记录时取首个已校验地址；
-    内部通道不需要钉（目标本来就是固定的本机地址）。
+    再做一次 DNS 解析。一次映射只接受一个地址，多 A 记录时按
+    :func:`preferred_single` 选择；内部通道不需要钉（目标本来就是固定的本机地址）。
     """
 
     if decision.internal or not decision.pinned:
@@ -610,7 +624,7 @@ def pinned_hostname_mapping(url: str, decision: Decision) -> dict[str, str] | No
     host = urlsplit(url).hostname
     if not host:
         return None
-    return {host: decision.pinned[0]}
+    return {host: preferred_single(decision.pinned)}
 
 
 def _in_fake_ip_net(ip: str) -> bool:

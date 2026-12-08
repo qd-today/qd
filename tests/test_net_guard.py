@@ -323,11 +323,32 @@ class TestUtilPath(unittest.TestCase):
                 self.assertFalse(ng.is_util_path(path))
 
 
+class TestPreferredSingle(unittest.TestCase):
+    def test_prefers_ipv4(self):
+        self.assertEqual(ng.preferred_single(("2606:4700::1111", "1.2.3.4")), "1.2.3.4")
+
+    def test_keeps_order_within_same_family(self):
+        self.assertEqual(ng.preferred_single(("1.2.3.4", "1.2.3.5")), "1.2.3.4")
+
+    def test_falls_back_to_ipv6(self):
+        self.assertEqual(ng.preferred_single(("2606:4700::1111", "::1")), "2606:4700::1111")
+
+    def test_empty_returns_empty_string(self):
+        self.assertEqual(ng.preferred_single(()), "")
+
+
 class TestPinnedHostnameMapping(unittest.TestCase):
     def test_external_request_is_pinned_to_first_address(self):
         decision = ng.Decision(pinned=("1.2.3.4", "1.2.3.5"))
         self.assertEqual(
             ng.pinned_hostname_mapping("https://example.com/x", decision),
+            {"example.com": "1.2.3.4"},
+        )
+
+    def test_ipv6_only_pair_prefers_ipv4(self):
+        decision = ng.Decision(pinned=("2606:4700::1111", "1.2.3.4"))
+        self.assertEqual(
+            ng.pinned_hostname_mapping("https://example.com/", decision),
             {"example.com": "1.2.3.4"},
         )
 
