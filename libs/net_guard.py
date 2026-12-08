@@ -19,9 +19,10 @@ import asyncio
 import ipaddress
 import logging
 import posixpath
+import socket
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 from urllib.parse import unquote, urlsplit
 
 from cachetools import TTLCache
@@ -597,20 +598,67 @@ class EgressGuard:  # pylint: disable=too-many-instance-attributes
         raise EgressDenied(MSG_DENIED)
 
 
+def _routable(ip: str, port: int) -> bool:
+    """内核能否为该地址选到路由。
+
+    对 UDP socket 做一次 ``connect``：只触发路由查找，不发送任何报文，没有匹配
+    路由时直接返回 ``ENETUNREACH``。判断"钉这个地址后 curl 能否发起连接"时，
+    用它比用一个固定的外部地址推断"本机有没有 IPv6"更准——路由按前缀匹配，
+    不同目标可以落在不同的前缀上。
+    """
+
+    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    try:
+        sock = socket.socket(family, socket.SOCK_DGRAM)
+    except OSError:
+        return False
+    try:
+        sock.connect((ip, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def preferred_single(
+    addrs: Sequence[str], port: int = 0, *, routable: Callable | None = None
+) -> str:
+    """从已校验地址里挑一个用于单地址传输层：取第一个内核能路由到的地址。
+
+    按解析顺序（系统已按 RFC 6724 的源地址选择排过序）逐个探测，跳过本机当前
+    没有路由的地址。这样 IPv4 单栈主机不会钉到不可达的 IPv6，IPv6 单栈与双栈
+    主机仍取系统首选；探测对象是目标自身的地址，不依赖任何外部地址。
+    全部不可路由时仍返回首个地址，让失败以连接错误的形式暴露，而不是静默不钉。
+
+    :param routable: 路由判定函数，默认 :func:`_routable`；供测试注入。
+    """
+
+    if not addrs:
+        return ""
+    check = routable or _routable
+    for ip in addrs:
+        if check(ip, port):
+            return ip
+    return addrs[0]
+
+
 def pinned_hostname_mapping(url: str, decision: Decision) -> dict[str, str] | None:
     """给 ``SimpleAsyncHTTPClient`` 的官方 ``hostname_mapping`` 生成条目。
 
     Tornado 内部用 ``OverrideResolver`` 把 host 钉到指定 IP，重试路径因此不会
-    再做一次 DNS 解析。一次映射只接受一个地址，多 A 记录时取首个已校验地址；
-    内部通道不需要钉（目标本来就是固定的本机地址）。
+    再做一次 DNS 解析。一次映射只接受一个地址，多 A 记录时按
+    :func:`preferred_single` 选择；内部通道不需要钉（目标本来就是固定的本机地址）。
     """
 
     if decision.internal or not decision.pinned:
         return None
-    host = urlsplit(url).hostname
+    parts = urlsplit(url)
+    host = parts.hostname
     if not host:
         return None
-    return {host: decision.pinned[0]}
+    port = parts.port or _default_port(parts.scheme) or 80
+    return {host: preferred_single(decision.pinned, port)}
 
 
 def _in_fake_ip_net(ip: str) -> bool:

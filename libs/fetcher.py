@@ -15,6 +15,7 @@ import traceback
 import urllib.parse as urlparse
 from collections.abc import Iterable
 from datetime import datetime
+from functools import lru_cache
 from io import BytesIO
 
 from jinja2.sandbox import SandboxedEnvironment as Environment
@@ -90,6 +91,53 @@ def _self_hosts():
     return net_guard.default_self_hosts()
 
 
+# libcurl 版本号以 0xMMmmpp 编码；7.59.0 起支持单条目内逗号分隔多个地址
+_LIBCURL_MULTI_ADDR_VERSION = 0x073B00
+
+
+@lru_cache(maxsize=1)
+def _supports_multi_addr_resolve():
+    """libcurl 是否支持单条目内逗号分隔多个地址（7.59.0 起）。
+
+    低于该版本会把整串当成一个地址解析失败，条目被丢弃后 curl 退回真实 DNS，
+    ``pinned`` 的约束随之失效，因此必须降级为单地址钉定。
+
+    取 :func:`pycurl.version_info` 的数值版本（``0xMMmmpp``），不解析版本串。
+    """
+
+    if not pycurl:
+        return False
+    try:
+        return pycurl.version_info()[2] >= _LIBCURL_MULTI_ADDR_VERSION
+    except (AttributeError, IndexError, TypeError):
+        return False
+
+
+def _resolve_entry(host, port, ips):
+    """构造一条 ``RESOLVE`` 条目；IPv6 地址加方括号。"""
+
+    addrs = ",".join(f"[{ip}]" if ":" in ip else ip for ip in ips)
+    return f"{host}:{port}:{addrs}"
+
+
+def _set_pinned_addresses(curl, host, port, ips):
+    """把已校验地址钉到 ``host:port``。
+
+    多个地址必须写在同一条条目里：libcurl 对同一 host:port 的后写条目会覆盖
+    前一条，拆成多条等于只钉住最后一个地址（多 A 记录时通常是 AAAA）。
+    """
+
+    if not host or not ips:
+        return
+    if _supports_multi_addr_resolve():
+        selected = tuple(ips)
+    else:
+        # 旧版 libcurl 只能钉一个地址：取第一个本机能路由到的那一个，
+        # 避免在 IPv4 单栈主机上钉到不可达的 IPv6。
+        selected = (net_guard.preferred_single(ips, port),)
+    curl.setopt(pycurl.RESOLVE, [_resolve_entry(host, port, selected)])
+
+
 def _apply_resolve(curl, url, ips):
     """把 host 钉到已校验 IP，避免 curl 二次解析（DNS rebinding）。
 
@@ -104,10 +152,7 @@ def _apply_resolve(curl, url, ips):
     if not host:
         raise net_guard.EgressDenied()
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    entries = [
-        f"{host}:{port}:[{ip}]" if ":" in ip else f"{host}:{port}:{ip}" for ip in ips
-    ]
-    curl.setopt(pycurl.RESOLVE, entries)
+    _set_pinned_addresses(curl, host, port, ips)
 
 
 NOT_RETYR_CODE = config.not_retry_code
@@ -244,17 +289,12 @@ class Fetcher:
                 if decision is not None and decision.proxy_dns == "remote":
                     # 代理侧解析目标域名：RESOLVE 钉不住目标 host，改钉代理端点，
                     # 避免"以为已 pin"的假象。
-                    phost = (proxy or {}).get("host")
-                    pport = (proxy or {}).get("port") or 1080
-                    if phost and decision.proxy_pinned:
-                        curl.setopt(
-                            pycurl.RESOLVE,
-                            [
-                                f"{phost}:{pport}:[{ip}]" if ":" in ip
-                                else f"{phost}:{pport}:{ip}"
-                                for ip in decision.proxy_pinned
-                            ],
-                        )
+                    _set_pinned_addresses(
+                        curl,
+                        (proxy or {}).get("host"),
+                        (proxy or {}).get("port") or 1080,
+                        decision.proxy_pinned,
+                    )
                 else:
                     _apply_resolve(curl, url, pin_holder["ips"])
                 curl.setopt(pycurl.NOPROGRESS, 0)

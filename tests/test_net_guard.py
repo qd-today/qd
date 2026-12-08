@@ -15,6 +15,7 @@ import os
 import socket
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -323,6 +324,57 @@ class TestUtilPath(unittest.TestCase):
                 self.assertFalse(ng.is_util_path(path))
 
 
+class TestPreferredSingle(unittest.TestCase):
+    def test_picks_first_routable(self):
+        # 双栈目标、本机无 IPv6 路由：跳过 IPv6 取 IPv4
+        self.assertEqual(
+            ng.preferred_single(
+                ("2606:4700::1111", "1.2.3.4"),
+                443,
+                routable=lambda ip, port: ip == "1.2.3.4",
+            ),
+            "1.2.3.4",
+        )
+
+    def test_keeps_system_order_when_routable(self):
+        self.assertEqual(
+            ng.preferred_single(
+                ("2606:4700::1111", "1.2.3.4"), 443, routable=lambda ip, port: True
+            ),
+            "2606:4700::1111",
+        )
+
+    def test_ipv6_only_is_untouched(self):
+        # IPv6 单栈：候选里只有 IPv6，探测失败也不能返回空
+        self.assertEqual(
+            ng.preferred_single(
+                ("2606:4700::1111",), 443, routable=lambda ip, port: False
+            ),
+            "2606:4700::1111",
+        )
+
+    def test_nothing_routable_returns_first_candidate(self):
+        self.assertEqual(
+            ng.preferred_single(
+                ("2606:4700::1111", "1.2.3.4"), 443, routable=lambda ip, port: False
+            ),
+            "2606:4700::1111",
+        )
+
+    def test_probe_receives_target_port(self):
+        seen = []
+
+        def routable(ip, port):
+            seen.append(port)
+            return True
+
+        ng.preferred_single(("1.2.3.4",), 8443, routable=routable)
+        self.assertEqual(seen, [8443])
+
+    def test_empty_returns_empty_string(self):
+        self.assertEqual(ng.preferred_single((), 443), "")
+
+
 class TestPinnedHostnameMapping(unittest.TestCase):
     def test_external_request_is_pinned_to_first_address(self):
         decision = ng.Decision(pinned=("1.2.3.4", "1.2.3.5"))
@@ -330,6 +382,24 @@ class TestPinnedHostnameMapping(unittest.TestCase):
             ng.pinned_hostname_mapping("https://example.com/x", decision),
             {"example.com": "1.2.3.4"},
         )
+
+    def test_pair_without_ipv6_route_prefers_ipv4(self):
+        decision = ng.Decision(pinned=("2606:4700::1111", "1.2.3.4"))
+        with mock.patch.object(
+            ng, "_routable", side_effect=lambda ip, port: ip == "1.2.3.4"
+        ):
+            self.assertEqual(
+                ng.pinned_hostname_mapping("https://example.com/", decision),
+                {"example.com": "1.2.3.4"},
+            )
+
+    def test_pair_with_ipv6_route_keeps_order(self):
+        decision = ng.Decision(pinned=("2606:4700::1111", "1.2.3.4"))
+        with mock.patch.object(ng, "_routable", return_value=True):
+            self.assertEqual(
+                ng.pinned_hostname_mapping("https://example.com/", decision),
+                {"example.com": "2606:4700::1111"},
+            )
 
     def test_internal_and_unpinned_return_none(self):
         self.assertIsNone(
