@@ -91,21 +91,26 @@ def _self_hosts():
     return net_guard.default_self_hosts()
 
 
+# libcurl 版本号以 0xMMmmpp 编码；7.59.0 起支持单条目内逗号分隔多个地址
+_LIBCURL_MULTI_ADDR_VERSION = 0x073B00
+
+
 @lru_cache(maxsize=1)
 def _supports_multi_addr_resolve():
     """libcurl 是否支持单条目内逗号分隔多个地址（7.59.0 起）。
 
     低于该版本会把整串当成一个地址解析失败，条目被丢弃后 curl 退回真实 DNS，
     ``pinned`` 的约束随之失效，因此必须降级为单地址钉定。
+
+    取 :func:`pycurl.version_info` 的数值版本（``0xMMmmpp``），不解析版本串。
     """
 
     if not pycurl:
         return False
     try:
-        major, minor = (int(x) for x in pycurl.version_info()[1].split(".")[:2])
-    except (AttributeError, IndexError, TypeError, ValueError):
+        return pycurl.version_info()[2] >= _LIBCURL_MULTI_ADDR_VERSION
+    except (AttributeError, IndexError, TypeError):
         return False
-    return (major, minor) >= (7, 59)
 
 
 def _resolve_entry(host, port, ips):
@@ -127,8 +132,9 @@ def _set_pinned_addresses(curl, host, port, ips):
     if _supports_multi_addr_resolve():
         selected = tuple(ips)
     else:
-        # 旧版 libcurl 只能钉一个地址：优先 IPv4，避免钉到不可达的 IPv6。
-        selected = (net_guard.preferred_single(ips),)
+        # 旧版 libcurl 只能钉一个地址：取第一个本机能路由到的那一个，
+        # 避免在 IPv4 单栈主机上钉到不可达的 IPv6。
+        selected = (net_guard.preferred_single(ips, port),)
     curl.setopt(pycurl.RESOLVE, [_resolve_entry(host, port, selected)])
 
 

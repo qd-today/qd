@@ -51,22 +51,33 @@ class TestApplyResolve(unittest.TestCase):
         )
 
     def test_legacy_libcurl_pins_ipv4_over_ipv6(self):
-        # 旧版 libcurl 不支持条目内多地址：退化为单地址时必须优先 IPv4，
-        # 否则 IPv4 单栈主机会钉到不可达的 IPv6
+        # 旧版 libcurl 不支持条目内多地址：退化为单地址时不能钉到不可达的 IPv6
         curl = FakeCurl()
         with mock.patch.object(
             fetcher_mod, "_supports_multi_addr_resolve", return_value=False
+        ), mock.patch.object(
+            net_guard, "_routable", side_effect=lambda ip, port: ip == "1.2.3.4"
         ):
             fetcher_mod._apply_resolve(
                 curl, "https://example.com/", ("2606:4700::1111", "1.2.3.4")
             )
         self.assertEqual(resolve_entries(curl), ["example.com:443:1.2.3.4"])
 
+    def test_legacy_libcurl_keeps_ipv6_when_routable(self):
+        curl = FakeCurl()
+        with mock.patch.object(
+            fetcher_mod, "_supports_multi_addr_resolve", return_value=False
+        ), mock.patch.object(net_guard, "_routable", return_value=True):
+            fetcher_mod._apply_resolve(
+                curl, "https://example.com/", ("2606:4700::1111", "1.2.3.4")
+            )
+        self.assertEqual(resolve_entries(curl), ["example.com:443:[2606:4700::1111]"])
+
     def test_legacy_libcurl_falls_back_to_ipv6(self):
         curl = FakeCurl()
         with mock.patch.object(
             fetcher_mod, "_supports_multi_addr_resolve", return_value=False
-        ):
+        ), mock.patch.object(net_guard, "_routable", return_value=False):
             fetcher_mod._apply_resolve(
                 curl, "https://example.com/", ("2606:4700::1111",)
             )
