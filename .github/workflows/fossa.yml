@@ -88,4 +88,7 @@ jobs:
             exit 0
           fi
           # 扫仓库根目录才会触发 uv / pnpm 策略；根目录的 fossa-deps.yml 会被自动读取并追加。
-          fossa analyze . --project qd --revision "${{ github.ref_name }}" --json
+          # revision 不用 ref_name：tag 推送会在同一分支上多出一条 revision，而面板默认只展示
+          # 其中一条，分支上的新问题就藏在另一条里。按日期滚动让默认视图始终是最近一次扫描。
+          fossa analyze . --project qd --branch master \
+            --revision "master-$(date -u +%Y%m%d)" --json
