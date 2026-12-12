@@ -177,6 +177,19 @@ wheels = [
 ]
 
 [[package]]
+name = "authlib"
+version = "1.9.11"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "joserfc" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/fe/90/66bac4268b50e1c8add4ee9a3173aaf978d211c882db059feaa3cb3d7f3b/authlib-1.9.11.tar.gz", hash = "sha256:be5949a75d1b6c561098f2d4c79bba58ccfd162efdf94848331378c75de99636", size = 184519, upload-time = "2026-12-02T15:18:09.582Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/76/ed78e62e0a85214b7f951c68491125581d6eca945c868e78f7e08e6ef5f8/authlib-1.9.11-py2.py3-none-any.whl", hash = "sha256:d1948a155562ffe4090ff68f3475d1708f141fc3774ae7d45ccfb3fdaa8fa5b0", size = 267900, upload-time = "2026-12-02T15:18:08.333Z" },
+]
+
+[[package]]
 name = "cachetools"
 version = "8.0.5"
 source = { registry = "https://pypi.org/simple" }
@@ -589,6 +602,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/df/bf/f7da0350254c0ed7c72f3e33cef02e048281fec7ecec5f032d4aac52226b/jinja2-3.1.6.tar.gz", hash = "sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d", size = 245115, upload-time = "2025-03-05T20:05:02.478Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl", hash = "sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67", size = 134899, upload-time = "2025-03-05T20:05:00.369Z" },
+]
+
+[[package]]
+name = "joserfc"
+version = "1.8.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/74/31/5c3f27e82c92a7bbe1f028033ff19e0251540395c9be244c01a50de42bdb/joserfc-1.8.0.tar.gz", hash = "sha256:cbf03cb2c6db8cc5289f1ef8718842e53dba244b4c0de5fefa0c0eaee4bde8db", size = 241023, upload-time = "2026-11-03T10:45:57.948Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5e/7e/7ffaae13415e8f51c8e8d5d1845f2de7a27ebf2717e97a38d7e7446d6030/joserfc-1.8.0-py3-none-any.whl", hash = "sha256:176b836ac7ed9a46a88629e24076314b475f33a75d0bad7f26146e572eed7c79", size = 73147, upload-time = "2026-11-03T10:45:56.531Z" },
 ]
 
 [[package]]
@@ -1156,6 +1181,7 @@ dependencies = [
     { name = "aiosqlite" },
     { name = "async-timeout" },
     { name = "attrs" },
+    { name = "authlib" },
     { name = "cachetools" },
     { name = "certifi" },
     { name = "charset-normalizer" },
@@ -1168,6 +1194,7 @@ dependencies = [
     { name = "idna" },
     { name = "incremental" },
     { name = "jinja2" },
+    { name = "joserfc" },
     { name = "markupsafe" },
     { name = "multidict" },
     { name = "packaging" },
@@ -1213,6 +1240,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "async-timeout", specifier = ">=4.0.3" },
     { name = "attrs", specifier = ">=26.1.0" },
+    { name = "authlib", specifier = ">=1.9,<2" },
     { name = "cachetools", specifier = ">=8.0.0" },
     { name = "certifi", specifier = ">=2026.10.23" },
     { name = "charset-normalizer", specifier = ">=3.4.9" },
@@ -1226,6 +1254,7 @@ requires-dist = [
     { name = "idna", specifier = ">=3.16" },
     { name = "incremental", specifier = ">=24.11.0" },
     { name = "jinja2", specifier = ">=3.1.6" },
+    { name = "joserfc", specifier = ">=1.8,<2" },
     { name = "markupsafe", specifier = ">=3.0.3" },
     { name = "multidict", specifier = ">=6.7.1" },
     { name = "numpy", marker = "platform_machine != 'i686' and platform_machine != 's390x' and extra == 'ocr'", specifier = "==2.5.5" },

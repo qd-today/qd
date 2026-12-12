@@ -58,6 +58,26 @@ dependencies = [
     "cryptography>=51.0.1,<52",
     "pysocks>=1.7.1",
     "python-dateutil>=3.0.0",
+    # OIDC id_token 的选钥与验签：joserfc（纯 Python，>=3.11）。
+    # at_hash 的哈希口径：借 authlib 的 create_half_hash（见 libs/oidc.py 的导入说明）。
+    #
+    # 为什么换掉 python-jose：它声明支持 PS256/PS384/PS512，但 ALGORITHMS.SUPPORTED
+    # 里没有任何 PS*（RSA_DS 只有 RS256/RS384/RS512），jws 预检直接抛
+    # "Algorithm PS256 not supported"；而 Keycloak 的 discovery 文档默认就宣称支持
+    # PS*，于是「realm 改用 PS256 签名」这种纯 IdP 侧配置会让登录失败，且失败信息
+    # （cannot construct JWKS key）指向错误方向。joserfc 的默认注册表含全部 PS*，
+    # 白名单可以如实恢复到 9 元（RS/ES/PS 各三档）。
+    #
+    # 依赖代价（实测）：删 python-jose 连带 ecdsa/pyasn1/rsa 四个包，增 joserfc 与
+    # authlib 两个纯 Python 包 —— 净减少两个包，且原生依赖零新增：两者的唯一共同
+    # 依赖都是 cryptography>=45.0.1，与上面已锁的 cryptography>=50.0.2,<51 交集非空。
+    # authlib 只取 authlib.oidc.core.util.create_half_hash 一个工具函数，不引它的
+    # httpx client 集成栈（那会与 libs/egress_http.py 的 aiohttp 连接钉住冲突）。
+    #
+    # 九架构可行性：Alpine v3.24 的九个架构（含 loongarch64）apk 仓库里 python3
+    # 均为 3.14.10-r2，满足 joserfc 的 >=3.11 与 authlib 的 >=3.10 下限。
+    "authlib>=1.9,<2",
+    "joserfc>=1.8,<2",
     "pytz>=2026.5",
     "redis>=8.1.0",
     "requests>=2.34.2",

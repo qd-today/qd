@@ -240,6 +240,24 @@ Outbound requests made while running templates and tasks are checked against a s
 
 `api://` in templates points at `/util/*` of the same instance and is handled as an internal channel without network address checks. Its path is checked after normalization and confined to that prefix.
 
+### Private IdP (OIDC only)
+
+OIDC login, callback and binding always run as the anonymous subject, the strictest one, so an identity provider on a private or loopback address is denied by default. Do **not** work around this with `QD_EGRESS_ALLOW` + `QD_EGRESS_ALLOW_FOR=all`: that opens the address to every subject, including URLs typed by users into templates and tasks.
+
+Instead set `egress_allow_private: true` on that provider entry:
+
+```json
+[{"id":"keycloak","name":"Keycloak","issuer":"http://keycloak:8080/realms/qd",
+  "client_id":"qd","client_secret":"...","egress_allow_private":true}]
+```
+
+This pins the exception to **the issuer's own host and port** — the one upstream the administrator configured statically. Two boundaries are kept:
+
+- The discovery document's `token_endpoint` and `jwks_uri` are controlled by the IdP side. If they point at a different host, the anchor does not match and the request is still denied, so a hijacked IdP cannot redirect OIDC traffic to another internal service.
+- Cloud metadata addresses stay denied unconditionally, and IP pinning (`PinnedResolver`) is unaffected.
+
+If your IdP is reachable over a public name, no configuration is needed. Changing the IdP's signing algorithm family (e.g. `RS256` → `PS256`) is a separate matter: see `QD_OIDC_METADATA_TTL` below.
+
 ### Troubleshooting
 
 - Denials are returned as `403` and logged as `出站拒绝 subject=... url=... reason=...`.
@@ -324,6 +342,8 @@ Outbound requests made while running templates and tasks are checked against a s
 |WS_MAX_QUEUE_SIZE|No|100|WebSocket maximum queue size, the default is 100|
 |WS_MAX_CONNECTIONS_SUBSCRIBE|No|30|WebSocket subscribe page maximum number of connections, the default is 30|
 |SUBSCRIBE_ACCELERATE_URL|No|qd-ph|Subscribe page acceleration URL, the default is qd-ph, <br>[See configuration for details](https://github.com/qd-today/qd/blob/master/config.py)...|
+|OIDC_PROVIDERS|No|""|OIDC login configuration, a JSON array string, supports multiple providers at once (e.g. Keycloak); <br>each element requires `id` (^[a-zA-Z0-9_-]{1,64}$), `name`, `issuer`, `client_id`, `client_secret`, <br>and accepts optional `scopes` (default openid profile email), `icon`, `enabled` (default true), `egress_allow_private` (default false); <br>invalid entries are skipped with a warning in the log and never abort startup; <br>you may also define `oidc_providers` directly in local_config.py to override, <br>OIDC login, callback and binding all reach the identity provider under the outbound policy above: a public IdP needs no extra configuration, <br>**but if the IdP sits on a private or loopback address (e.g. a self-hosted Keycloak inside compose), those requests are made as the anonymous subject and are denied by default** (the login page shows the Chinese message "服务器拒绝访问该身份提供方，请联系管理员。"; templates in this project are hard-coded in Chinese), <br>allow it by setting `egress_allow_private: true` on that provider entry, which pins the exception to the issuer's own host and port, see [Private IdP (OIDC only)](#private-idp-oidc-only) above, <br>[See configuration for details](https://github.com/qd-today/qd/blob/master/config.py)...|
+|QD_OIDC_METADATA_TTL|No|3600|Lifetime in seconds of the cached OIDC discovery document; <br>set `0` to re-discover on every login (no caching). <br>The id_token signing algorithm allowlist is read from that document, so after changing the signing algorithm family on the IdP side (e.g. `RS256` to `PS256`), a stale cache makes validation fail with `invalid_id_token: disallowed id_token alg` for up to one TTL. <br>Shortening the TTL, restarting, or setting `0` applies the change immediately; a non-numeric or negative value falls back to the default|
 
 > For details, please refer to [config.py](https://github.com/qd-today/qd/blob/master/config.py)
 
