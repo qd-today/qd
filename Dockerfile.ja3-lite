@@ -10,8 +10,8 @@
 #   - venv 看不到基座里的包，继续 FROM 重基座会变成双份（venv 一份 + 基座一份）。
 #   - 版本对齐由 uv.lock 与 wheelhouse tag 保证，不一致时解析直接失败。
 
-ARG ALPINE_VERSION=3.24
-# 官方 alpine 没有 loongarch64，CI 对 loong64 传 ghcr.io/loong64/alpine:3.24。
+ARG ALPINE_VERSION=3.25
+# 官方 alpine 没有 loongarch64，CI 对 loong64 传 ghcr.io/loong64/alpine:3.25。
 # 其余架构用默认值。
 ARG BASE_IMAGE=alpine:${ALPINE_VERSION}
 
@@ -19,7 +19,7 @@ ARG BASE_IMAGE=alpine:${ALPINE_VERSION}
 # 与镜像构建同一批 wheel，不在脚本里维护第二份版本号。
 # 放在第一个 FROM 之前，才能用于 FROM；RUN --mount 的 from= 不支持变量
 # 展开，所以先声明成 stage 再引用 stage 名。
-ARG PYCURL_RELEASE=2.0.6
+ARG PYCURL_RELEASE=2.0.7
 # 主线为空；ja3 线是 ja3-
 ARG PYCURL_TAG_PREFIX=ja3-
 
