@@ -34,7 +34,7 @@ from jinja2.filters import do_float, do_int
 from jinja2.runtime import Undefined
 from jinja2.utils import generate_lorem_ipsum, url_quote
 from requests.utils import get_encoding_from_headers
-from tornado import httpclient
+from tornado import httpclient, ioloop
 
 import config
 from libs.convert import to_bytes, to_native, to_text
@@ -441,31 +441,35 @@ async def send_mail(to, subject, text=None, html=None, shark=False, _from=f"QD�
     return res
 
 
-async def _send_mail(to, subject, text=None, subtype='html'):
-    if not config.mail_smtp:
-        logger_util.info('no smtp')
-        return
-    msg = MIMEText(text, _subtype=subtype, _charset='utf-8')
-    msg['Subject'] = subject
-    msg['From'] = config.mail_from
-    msg['To'] = to
+def _send_mail_blocking(msg, to):
+    """同步执行 SMTP 发信, 由 run_in_executor 在线程池中调用, 避免占用事件循环线程。"""
     try:
         logger_util.info('send mail to %s', to)
         tls_established = False
 
         # Create SMTP connection according to the configuration
         if config.mail_starttls:  # use starttls
-            s = smtplib.SMTP(config.mail_smtp, config.mail_port or 587)
+            s = smtplib.SMTP(
+                config.mail_smtp, config.mail_port or 587, timeout=config.mail_timeout
+            )
             try:
                 s.starttls()
                 tls_established = True
-            except smtplib.SMTPException as e:
+            except Exception as e:
                 logger_util.error("smtp starttls failed: %s", e, exc_info=config.traceback_print)
+                try:
+                    s.close()
+                except Exception:
+                    pass
         if not tls_established:
             if config.mail_ssl:
-                s = smtplib.SMTP_SSL(config.mail_smtp, config.mail_port or 465)
+                s = smtplib.SMTP_SSL(
+                    config.mail_smtp, config.mail_port or 465, timeout=config.mail_timeout
+                )
             else:
-                s = smtplib.SMTP(config.mail_smtp, config.mail_port or 25)
+                s = smtplib.SMTP(
+                    config.mail_smtp, config.mail_port or 25, timeout=config.mail_timeout
+                )
 
         try:
             # Only attempt login if user and password are set
@@ -476,10 +480,29 @@ async def _send_mail(to, subject, text=None, subtype='html'):
             logger_util.error("smtp sendmail error: %s", e, exc_info=config.traceback_print)
         finally:
             # If sending fails, still close the connection
-            s.quit()
+            try:
+                s.quit()
+            except (smtplib.SMTPException, OSError) as e:
+                logger_util.debug("smtp quit failed: %s", e)
+                try:
+                    s.close()
+                except Exception:
+                    pass
 
     except Exception as e:
         logger_util.error('error occurred while sending mail: %s', e, exc_info=config.traceback_print)
+
+
+async def _send_mail(to, subject, text=None, subtype='html'):
+    if not config.mail_smtp:
+        logger_util.info('no smtp')
+        return
+    msg = MIMEText(text, _subtype=subtype, _charset='utf-8')
+    msg['Subject'] = subject
+    msg['From'] = config.mail_from
+    msg['To'] = to
+    # smtplib 为同步阻塞调用, 移入线程池执行以免阻塞 IOLoop 事件循环
+    await ioloop.IOLoop.current().run_in_executor(None, _send_mail_blocking, msg, to)
     return
 
 
