@@ -42,6 +42,12 @@ DEFAULT_MAP = {
     "rebind.test": [PUBLIC, "127.0.0.1"],
     "2130706433": ["127.0.0.1"],  # 模拟 getaddrinfo 对十进制 IP 的处理
     "metadata.test": ["169.254.169.254"],
+    "idp.internal": ["10.0.0.1"],
+    "other.internal": ["10.0.0.2"],
+    # 与 idp.internal 同端口、可解析的"后缀相似"主机：用来证伪「锚点按后缀匹配」
+    # 的实现。必须能在 FakeResolver 里解析成功，否则拒绝原因是解析失败而非策略，
+    # 测试会变成 vacuous pass（实测踩过）。
+    "evil.idp.internal": ["10.0.0.3"],
 }
 
 
@@ -304,6 +310,100 @@ class TestGuard(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ng.EgressDenied):
                 await guard.check("https://missing.test/", subject="anon")
         self.assertEqual(resolver.calls, 1)
+
+
+class TestEgressAnchors(unittest.IsolatedAsyncioTestCase):
+    """``anchors`` 定向放行：只对完全相同的 host:port 生效，不覆盖元数据。
+
+    这是给「服务端静态配置的内网上游」开的口子（OIDC 的 issuer），因此负例比
+    正例更重要：网段/后缀匹配、端口不一致、云元数据地址都必须仍然被拒。
+    """
+
+    async def test_anchor_allows_private_target_for_anon(self):
+        guard = make_guard()
+        decision = await guard.check(
+            "http://idp.internal:8080/realms/x",
+            subject="anon",
+            anchors=(("idp.internal", 8080),),
+        )
+        self.assertEqual(decision.pinned, ("10.0.0.1",))
+
+    async def test_anchor_does_not_apply_without_it(self):
+        # 对照组：同一目标不给锚点，anon 仍然被拒（证明放行来自锚点本身）
+        guard = make_guard()
+        with self.assertRaises(ng.EgressDenied):
+            await guard.check("http://idp.internal:8080/realms/x", subject="anon")
+
+    async def test_anchor_is_exact_host_not_suffix(self):
+        guard = make_guard()
+        with self.assertRaises(ng.EgressDenied):
+            await guard.check(
+                "http://evil.idp.internal:8080/",
+                subject="anon",
+                anchors=(("idp.internal", 8080),),
+            )
+
+    async def test_anchor_requires_matching_port(self):
+        guard = make_guard()
+        with self.assertRaises(ng.EgressDenied):
+            await guard.check(
+                "http://idp.internal:9999/",
+                subject="anon",
+                anchors=(("idp.internal", 8080),),
+            )
+
+    async def test_anchor_does_not_unlock_same_network(self):
+        # 锚点不是"放行该网段"：同网段的另一台主机仍然被拒
+        guard = make_guard()
+        with self.assertRaises(ng.EgressDenied):
+            await guard.check(
+                "http://other.internal:8080/",
+                subject="anon",
+                anchors=(("idp.internal", 8080),),
+            )
+
+    async def test_anchor_cannot_override_metadata(self):
+        # 元数据判定在锚点之前，且不看 anchored 标志
+        guard = make_guard()
+        with self.assertRaises(ng.EgressDenied):
+            await guard.check(
+                "http://169.254.169.254/latest/meta-data/",
+                subject="anon",
+                anchors=(("169.254.169.254", 80),),
+            )
+
+    async def test_anchor_matches_literal_ip_target(self):
+        guard = make_guard()
+        decision = await guard.check(
+            "http://10.0.0.7:8080/",
+            subject="anon",
+            anchors=(("10.0.0.7", 8080),),
+        )
+        self.assertEqual(decision.pinned, ("10.0.0.7",))
+
+    async def test_empty_anchors_behaves_like_none(self):
+        guard = make_guard()
+        with self.assertRaises(ng.EgressDenied):
+            await guard.check("http://10.0.0.1/", subject="anon", anchors=())
+
+    async def test_anchor_host_case_insensitive(self):
+        guard = make_guard()
+        decision = await guard.check(
+            "http://IDP.INTERNAL:8080/realms/x",
+            subject="anon",
+            anchors=(("idp.internal", 8080),),
+        )
+        self.assertEqual(decision.pinned, ("10.0.0.1",))
+
+    async def test_anchor_does_not_relax_public_targets(self):
+        # 公网目标本来就允许，锚点不应改变其判定结果
+        guard = make_guard()
+        decision = await guard.check(
+            "https://example.com/x",
+            subject="anon",
+            anchors=(("idp.internal", 8080),),
+        )
+        self.assertEqual(decision.pinned, (PUBLIC,))
 
 
 class TestUtilPath(unittest.TestCase):

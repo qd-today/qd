@@ -43,11 +43,11 @@ class PinnedResolver(aiohttp.abc.AbstractResolver):
         return None
 
 
-async def check(url, *, subject="anon", method="GET", proxy=None):
+async def check(url, *, subject="anon", method="GET", proxy=None, anchors=None):
     """复用共享守卫判定一次出站。"""
 
     return await net_guard.get_guard().check(
-        url, subject=subject, method=method, proxy=proxy
+        url, subject=subject, method=method, proxy=proxy, anchors=anchors
     )
 
 
