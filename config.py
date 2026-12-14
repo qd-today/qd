@@ -375,6 +375,7 @@ mail_starttls = bool(
 mail_user = os.getenv("MAIL_USER", "")  # 邮箱用户名
 mail_password = os.getenv("MAIL_PASSWORD", "")  # 邮箱密码
 mail_from = os.getenv("MAIL_FROM", mail_user)  # 发送时使用的邮箱，默认与 MAIL_USER 相同
+mail_timeout = max(1, int(os.getenv("MAIL_TIMEOUT", "30")))  # 邮件发送超时时间(秒), 避免 SMTP 服务端无响应时无限等待
 mail_domain_https = bool(strtobool(os.getenv("ENABLE_HTTPS", "False"))) or bool(
     strtobool(os.getenv("MAIL_DOMAIN_HTTPS", "False"))
 )  # ))# 发送的邮件链接启用 HTTPS, 非框架自身 HTTPS 开关, 需要 HTTPS 请使用外部反向代理
