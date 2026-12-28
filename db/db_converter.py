@@ -413,6 +413,12 @@ class DBconverter:
                 `notepadid` INTEGER NOT NULL ,
                 `content` TEXT NULL
             );""")
+            await exec_shell("""CREATE TABLE IF NOT EXISTS `task_extract` (
+                `taskid` INT UNSIGNED NOT NULL PRIMARY KEY,
+                `data` TEXT NULL,
+                `ctime` INT UNSIGNED NOT NULL,
+                `mtime` INT UNSIGNED NOT NULL
+            );""")
 
         if config.db_type == "sqlite3":
             for each in ("email", "nickname"):

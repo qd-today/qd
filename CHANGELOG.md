@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Features
 
 1. Feature(OIDC): 🚀 新增 OIDC 登录支持, 可同时配置多个 provider (如 Keycloak), 已有用户可在「我的」页随时绑定/解绑 (#618)
+2. Feature(task): ✨ 新增 `task_extract` 表持久化任务成功执行时提取到的变量（分享率、上传量等），主页任务列表新增「签到数据」列常驻展示；模板可在 `extract_variables` 里用可选字段 `label` 声明显示名（缺省用变量名）
 
 ## [20261206] - 2026.12.06 更新
 

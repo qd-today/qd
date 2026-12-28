@@ -254,6 +254,7 @@ class BaseWorker:
 
                 # success feedback
                 await self.db.tasklog.add(task['id'], success=True, msg=new_env['variables'].get('__log__'), sql_session=sql_session)
+                await self.db.task_extract.save(task['id'], new_env['variables'], fetch_tpl, sql_session=sql_session)
                 await self.db.task.mod(task['id'],
                                        last_success=time.time(),
                                        last_failed_count=0,

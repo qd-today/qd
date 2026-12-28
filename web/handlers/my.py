@@ -42,6 +42,12 @@ class MyHandler(BaseHandler):
                 tpl = await self.db.tpl.get(task['tplid'], fields=('id', 'userid', 'sitename', 'siteurl', 'banner', 'note'))
                 task['tpl'] = tpl
 
+            extracts = await self.db.task_extract.list_by_tasks([task['id'] for task in tasks])
+            for task in tasks:
+                extract = extracts.get(task['id'])
+                task['extract'] = extract['data'] if extract else {}
+                task['extract_mtime'] = extract['mtime'] if extract else None
+
             _groups = []
             for task in tasks:
                 if not isinstance(task['_groups'], str):

@@ -13,6 +13,7 @@ from sqlalchemy.dialects.mysql import TINYINT
 
 import config
 from db.basedb import AlchemyMixin, BaseDB
+from db.task_extract import TaskExtract
 
 
 class Task(BaseDB, AlchemyMixin):
@@ -114,8 +115,11 @@ class Task(BaseDB, AlchemyMixin):
             return [self.to_dict(row, fields) for row in result]
         return result
 
-    def delete(self, id, sql_session=None):
-        return self._delete(delete(Task).where(Task.id == id), sql_session=sql_session)
+    async def delete(self, id, sql_session=None):
+        async with self.transaction(sql_session) as sql_session:
+            result = await sql_session.execute(delete(Task).where(Task.id == id))
+            await sql_session.execute(delete(TaskExtract).where(TaskExtract.taskid == id))
+            return result.rowcount if hasattr(result, 'rowcount') else -1
 
     async def scan(self, now=None, fields=None, sql_session=None):
         if now is None:
