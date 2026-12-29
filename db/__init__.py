@@ -13,6 +13,7 @@ from db.push_request import PushRequest
 from db.redisdb import RedisDB
 from db.site import Site
 from db.task import Task
+from db.task_extract import TaskExtract
 from db.tasklog import Tasklog
 from db.tpl import Tpl
 from db.user import User
@@ -24,6 +25,7 @@ class DB(AlchemyMixin):
         self.user = User()
         self.tpl = Tpl()
         self.task = Task()
+        self.task_extract = TaskExtract()
         self.tasklog = Tasklog()
         self.push_request = PushRequest()
         self.redis = RedisDB()

@@ -418,6 +418,9 @@ class TaskRunHandler(BaseHandler):
                 msg=new_env["variables"].get("__log__"),
                 sql_session=sql_session,
             )
+            await self.db.task_extract.save(
+                task["id"], new_env["variables"], fetch_tpl, sql_session=sql_session
+            )
             if newontime["sw"]:
                 if "mode" not in newontime:
                     newontime["mode"] = "ontime"

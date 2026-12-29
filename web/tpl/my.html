@@ -56,6 +56,7 @@
       <thead>
         <tr>
           <th title="任务名称">任务名称</th>
+          <th title="最近一次成功执行时提取到的数据（分享率、上传量……）">签到数据</th>
           <th style="text-align:center" title="定时执行成功/失败次数">成/败</th>
           <th title="上次运行成功时间">上次成功</th>
           <th style="text-align:center" title="运行状态" nowrap="nowrap" >状态</th>
@@ -67,7 +68,7 @@
       <tbody name="{{group}} tbody">
 
         <tr>
-          <th colspan="6" title="{{group}} taskgroup"  style="background-color:rgb(215,237,251);text-align: center;">
+          <th colspan="7" title="{{group}} taskgroup"  style="background-color:rgb(215,237,251);text-align: center;">
             <input type="checkbox"  title="全选/反选" name="{{group}} checkbox" style="float:left" onclick="allTaskgroupChecked(this)">
             <text>{{group}} 分组</text>
             <button style="float:right;padding: 1px 6px;"  title="隐藏/显示" name="{{group}} taskgroup" onclick="taskGroup.toggle(this)" class="dropup">
@@ -93,6 +94,17 @@
               </code>
               {% endif %}
 
+          </td>
+          <td style="max-width:360px;">
+            {% if task.extract and task.extract['values'] %}
+            <span data-toggle="popover" data-content="更新于 {{ format_date(task.extract_mtime) if task.extract_mtime else '未知' }}">
+            {% for k, v in task.extract['values'].items() %}
+            <span class="label label-info" style="display:inline-block;margin:1px 2px;font-weight:normal;">{{ task.extract['labels'].get(k, k) }} {{ v }}</span>
+            {% endfor %}
+            </span>
+            {% else %}
+            <span style="color:#cacaca;">—</span>
+            {% endif %}
           </td>
           <td style="text-align:center;color: #cacaca;"><a style="color:#518cb9;" data-method="Get" href="/task/{{ task.id }}/log/del/Success" data-confirm="是否要删除任务执行成功日志?" title="成功计次">{{ task.success_count }}</a> / <a style="color:#c15454;" data-method="Get" href="/task/{{ task.id }}/log/del/Fail" data-confirm="是否要删除任务执行失败日志?" title="失败计次">{{ task.failed_count }}</a></td>
           <td><span data-toggle="popover" data-content="{{ format_date(task.last_success) if task.last_success else '从未' }}">{{ format_date(task.last_success) if task.last_success else '从未' }}</span></td>
@@ -480,6 +492,7 @@
         3:{sorter: false},
         4:{sorter: false},
         5:{sorter: false, parser:false},
+        6:{sorter: false, parser:false},
       },
       headerTemplate : '{content} {icon}', // needed to add icon for jui theme
       widgets : ['uitheme', 'filter'],
